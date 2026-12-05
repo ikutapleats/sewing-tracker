@@ -5931,6 +5931,56 @@ function parseKoteiMemo(text) {
 function lastKoteiToken(t) { const m = ("" + (t || "")).split(/[\n、・\s]/); return m[m.length - 1]; }
 function koteiCircNum(n) { return (n >= 1 && n <= 20) ? String.fromCharCode(0x2460 + n - 1) : ("(" + n + ")"); }
 function koteiParenNum(n) { return "(" + n + ")"; }
+// ===== 図の余白トリミング（工程分析表の印刷専用） =====
+// 図はお絵かきキャンバス全体を保存しているため、写真や線の周りに白い余白が残る。
+// 印刷時だけ、白以外が描かれている範囲に切り抜いて、紙面のすき間を減らす。
+// ・保存データは書き換えない（印刷用の一時画像を作るだけ）
+// ・失敗したとき、切り抜く余白がほとんど無いときは、元の画像をそのまま返す
+const FIG_TRIM_WHITE = 232;  // この明るさ以上（RGBすべて）を「白＝余白」とみなす（JPEGのにじみ対策で255より低め）
+const FIG_TRIM_PAD = 6;      // 切り抜いた周囲に残す余白(px)
+const FIG_TRIM_MAX_W = 720;  // 判定に使う最大幅(px)。保存時の圧縮幅と同じ
+function trimImageMargin(dataURL) {
+  return new Promise(function (resolve) {
+    try {
+      const img = new Image();
+      img.onload = function () {
+        try {
+          const scale = Math.min(1, FIG_TRIM_MAX_W / img.width);
+          const w = Math.round(img.width * scale), h = Math.round(img.height * scale);
+          const c = document.createElement("canvas"); c.width = w; c.height = h;
+          const cx = c.getContext("2d");
+          cx.fillStyle = "#ffffff"; cx.fillRect(0, 0, w, h);
+          cx.drawImage(img, 0, 0, w, h);
+          const px = cx.getImageData(0, 0, w, h).data;
+          // 白以外のピクセルが存在する範囲（上下左右の端）を探す
+          let top = h, left = w, right = -1, bottom = -1;
+          for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+              const i = (y * w + x) * 4;
+              if (px[i] < FIG_TRIM_WHITE || px[i + 1] < FIG_TRIM_WHITE || px[i + 2] < FIG_TRIM_WHITE) {
+                if (x < left) left = x;
+                if (x > right) right = x;
+                if (y < top) top = y;
+                if (y > bottom) bottom = y;
+              }
+            }
+          }
+          if (right < 0) { resolve(dataURL); return; } // 真っ白な図はそのまま
+          left = Math.max(0, left - FIG_TRIM_PAD); top = Math.max(0, top - FIG_TRIM_PAD);
+          right = Math.min(w - 1, right + FIG_TRIM_PAD); bottom = Math.min(h - 1, bottom + FIG_TRIM_PAD);
+          const tw = right - left + 1, th = bottom - top + 1;
+          if (tw * th > w * h * 0.95) { resolve(dataURL); return; } // 余白がほぼ無ければ再圧縮しない
+          const out = document.createElement("canvas"); out.width = tw; out.height = th;
+          out.getContext("2d").drawImage(c, left, top, tw, th, 0, 0, tw, th);
+          resolve(out.toDataURL("image/jpeg", 0.9));
+        } catch (e) { resolve(dataURL); }
+      };
+      img.onerror = function () { resolve(dataURL); };
+      img.src = dataURL;
+    } catch (e) { resolve(dataURL); }
+  });
+}
+
 function compressDataURL(dataURL, cb) {
   try {
     const img = new Image();
@@ -6326,14 +6376,25 @@ function KoteiEditor(props) {
   function doPrint() {
     const need = blocks.filter(function (b) { return b.type === "sketch" && b.imgId && !imgData[b.imgId]; }).map(function (b) { return b.imgId; });
     if (designImgId && !imgData[designImgId]) need.push(designImgId);
-    if (need.length === 0) { openPrintWindow(imgData); return; }
+    if (need.length === 0) { printWithTrimmedFigs(imgData); return; }
     setUploading(true);
     Promise.all(need.map(function (id) { return fetchKoteiImage(id).then(function (d) { return { id: id, d: d }; }).catch(function () { return { id: id, d: "" }; }); }))
-      .then(function (arr) { const m = Object.assign({}, imgData); arr.forEach(function (o) { if (o.d) m[o.id] = o.d; }); setImgData(m); setUploading(false); openPrintWindow(m); })
-      .catch(function () { setUploading(false); openPrintWindow(imgData); });
+      .then(function (arr) { const m = Object.assign({}, imgData); arr.forEach(function (o) { if (o.d) m[o.id] = o.d; }); setImgData(m); setUploading(false); printWithTrimmedFigs(m); })
+      .catch(function () { setUploading(false); printWithTrimmedFigs(imgData); });
   }
 
-  function openPrintWindow(imgMap) {
+  // 工程の図（sketch）の白い余白を切り抜いてから印刷する。
+  // trimMap は「図ブロックのid → 余白を切り抜いた印刷用画像」。保存データ(imgData)は変更しない。
+  // デザイン画は枠に合わせて表示しているので対象外。
+  function printWithTrimmedFigs(imgMap) {
+    const figs = blocks.filter(function (b) { return b.type === "sketch" && (b.imgId ? imgMap[b.imgId] : b.img); });
+    Promise.all(figs.map(function (b) { return trimImageMargin(b.imgId ? imgMap[b.imgId] : b.img); }))
+      .then(function (arr) { const trimMap = {}; figs.forEach(function (b, i) { trimMap[b.id] = arr[i]; }); openPrintWindow(imgMap, trimMap); })
+      .catch(function () { openPrintWindow(imgMap, {}); });
+  }
+
+  function openPrintWindow(imgMap, trimMap) {
+    trimMap = trimMap || {};
     const esc = function (s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); };
     const num = function (v) { const x = parseInt(v, 10); return isNaN(x) ? 0 : x; };
     let tbl = "";
@@ -6365,7 +6426,7 @@ function KoteiEditor(props) {
     });
     const figItemHtml = function (b, src) {
       const sz = (b.size === "m" || b.size === "l") ? b.size : "s";
-      return '<div class="figitem sz-' + sz + '"><img src="' + src + '">' + ((figNoMap[b.id] || b.caption) ? '<div class="fmeta">' + (figNoMap[b.id] ? '<span class="fnofig">' + circNum(figNoMap[b.id]) + '</span>' : '') + (b.caption ? '<div class="cap">' + esc(b.caption) + '</div>' : '') + '</div>' : '') + '</div>';
+      return '<div class="figitem sz-' + sz + '"><img src="' + (trimMap[b.id] || src) + '">' + ((figNoMap[b.id] || b.caption) ? '<div class="fmeta">' + (figNoMap[b.id] ? '<span class="fnofig">' + circNum(figNoMap[b.id]) + '</span>' : '') + (b.caption ? '<div class="cap">' + esc(b.caption) + '</div>' : '') + '</div>' : '') + '</div>';
     };
     let proc = "";
     groups.forEach(function (grp) {
@@ -6410,7 +6471,7 @@ function KoteiEditor(props) {
       '.phead{font-weight:700;color:#0f3d4a;background:#e4ecef;padding:0.5mm 1.5mm;font-size:9pt;margin:0 0 0.5mm;display:flex;gap:2mm;align-items:center}.phead .fno{color:#1558d6;font-weight:700;flex:none}.phead .pname{flex:none}.phead .psum{color:#1f7a4d;font-size:8.5pt;font-weight:700;border:1px solid #1f7a4d;padding:0 1.5mm;background:#fff;flex:none}.phead .pmemo{color:#333;font-size:8pt;font-weight:400;flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.25}.stepno{color:#6a3d9a;border:0.3mm solid #6a3d9a;border-radius:1mm;font-weight:700;font-size:5.5pt;padding:0 0.6mm;background:#efe8f7}.fnofig{color:#6a3d9a;border:0.3mm solid #6a3d9a;border-radius:1mm;font-weight:700;font-size:5.5pt;padding:0 0.6mm;background:#efe8f7;align-self:flex-start}' +
       '.prow{display:flex;gap:2mm;font-size:8.5pt;padding:0.2mm 0;align-items:baseline}.prow .time{color:#1558d6;font-weight:700;width:11mm;flex:none;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}.prow .act{flex:1}' +
       '.note{color:#c0271d;font-size:7.5pt;padding:0 0 0.4mm 13mm}' +
-      '.figitem{display:flex;flex-direction:column;gap:0.4mm;width:100%;align-items:flex-start}.figitem img{display:block}.figitem.sz-s img{width:12mm}.figitem.sz-m img{width:18mm}.figitem.sz-l img{width:26mm}.fmeta{width:100%;display:flex;flex-direction:row;gap:1mm;align-items:flex-start}.figitem .cap{flex:1;min-width:0;font-size:7pt;color:#666;line-height:1.2;word-break:break-word}' +
+      '.figitem{display:flex;flex-direction:column;gap:0.4mm;width:100%;align-items:flex-start}.figitem img{display:block;width:auto;height:auto}.figitem.sz-s img{max-width:12mm;max-height:8mm}.figitem.sz-m img{max-width:18mm;max-height:12mm}.figitem.sz-l img{max-width:26mm;max-height:16mm}.fmeta{width:100%;display:flex;flex-direction:row;gap:1mm;align-items:flex-start}.figitem .cap{flex:1;min-width:0;font-size:7pt;color:#666;line-height:1.2;word-break:break-word}' +
       '.topbar{display:flex;gap:4mm;align-items:flex-start;margin-bottom:2mm}.topmain{flex:1;min-width:0}' +
       '.design{flex:none;width:30mm;border:1px solid #bbb;border-radius:1mm;overflow:hidden}.design img{display:block;width:100%;max-height:38mm;object-fit:cover}' +
       '.qtywrap{display:flex;gap:4mm;align-items:flex-start;margin-bottom:0}' +
