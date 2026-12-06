@@ -153,6 +153,7 @@ const INIT_UI = {
   kFixOpen: {},   // 記録一覧で開いている入力まとまり
   kFixDlg: null,  // 枚数修正ダイアログ { ids, title, sub, scope, qty }
   kFixProg: null, // 修正の進捗 { done, total, err }
+  dupAsk: false,   // 二重登録の確認ダイアログを出しているか（作業記録画面）
   recFixDlg: null, // 作業時間の訂正ダイアログ { id, hours, err, busy, newRec, added, confirmDel }
   vvAxis: "member",
   vvPeriod: "month",
@@ -440,6 +441,15 @@ function dayHoursOf(records, memberId, date, exceptId) {
 function dayHoursBlocked(otherTotal, hours) {
   if (!(hours > 0)) return true;
   return (otherTotal || 0) + hours >= DAY_HOURS_LIMIT;
+}
+
+// 二重登録の疑い：同じ人・同じ日・同じ品番に、同じ時間の記録がすでにあるか（「4h＋4h」のような重複）。
+// 午前4h＋午後4h のように正しい場合もあるので、止めずに確認を挟む。
+function sameHoursRecorded(records, memberId, date, partId, hours) {
+  if (!(hours > 0)) return false;
+  return (records || []).some(function (r) {
+    return r && r.memberId === memberId && r.date === date && r.partId === partId && r.hours === hours;
+  });
 }
 
 // 訂正の保存が進行中か（二度押しによる二重保存を防ぐ。再描画を待たずに効かせるため state ではなく変数で持つ）
@@ -1208,15 +1218,24 @@ function App() {
   }
 
   // 統合入力：選択した品番について、時間（あれば）と工程の枚数（あれば）を1回で保存
-  function saveEntry() {
+  // mode：ボタンから直接呼ばれたときはイベントが入るので、文字列のときだけ意味を持たせる
+  //   "force"   … 二重登録の確認で「追加で記録する」を選んだ（時間も足す）
+  //   "noHours" … 「時間は足さず、枚数だけ記録」を選んだ
+  function saveEntry(mode) {
     const f = ui.memberForm;
     const member = data.members.find((m) => m.id === f.memberId);
     if (!member || !f.partId) return;
     const date = f.date || today();
     let newRecord = null;
     const koteiRecs = [];
+    const skipHours = mode === "noHours";
+    // 同じ品番に同じ時間がすでにある → 保存せず、確認ダイアログを出す（確認済みなら通す）
+    if (!skipHours && mode !== "force" && sameHoursRecorded(data.records, f.memberId, date, f.partId, parseFloat(f.hours))) {
+      set({ dupAsk: true });
+      return;
+    }
     // 時間（工程外＝芯貼り・裁断・サポートなど工程表に載らない作業の時間を内数で持つ）
-    if (f.hours && parseFloat(f.hours) > 0) {
+    if (!skipHours && f.hours && parseFloat(f.hours) > 0) {
       // 1日の合計が上限以上になる時間は保存しない（画面側でもボタンを止めているが、ここが最終の砦）
       if (dayHoursBlocked(dayHoursOf(data.records, f.memberId, date), parseFloat(f.hours))) return;
       const oh = f.otherOn ? Math.min(Math.max(parseFloat(f.other) || 0, 0), parseFloat(f.hours)) : 0;
@@ -1248,7 +1267,7 @@ function App() {
     if (koteiRecs.length) nd = Object.assign({}, nd, { koteiRecords: (nd.koteiRecords || []).concat(koteiRecs) });
     setData(nd);
     setMF({ hours: "", other: "", otherOn: false });
-    set({ kEntryQty: {}, kEntryOff: {} });
+    set({ kEntryQty: {}, kEntryOff: {}, dupAsk: false });
     setSaving(true); setSaveError(false);
     const ps = [];
     if (newRecord) ps.push(gasAddRecord(newRecord));
@@ -2559,6 +2578,33 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
         )
       ),
       // 枚数の修正。直せるのは枚数だけ（工程・日付を間違えたときは従来どおり消して入れ直す）
+      // 二重登録の確認。同じ品番に同じ時間がすでにあるときだけ出る
+      ui.dupAsk && (function () {
+        const h = parseFloat(f.hours);
+        const part = data.parts.find((p) => p.id === f.partId);
+        const close = () => set({ dupAsk: false });
+        // 1日の上限に引っかかる場合は「追加で記録する」を出さない（押しても保存されないため）
+        const canAdd = hoursEntered && !hoursOver;
+        const btnBase = { width: "100%", minHeight: 50, marginTop: 10, fontSize: 15 };
+        return React.createElement("div", {
+          style: { position: "fixed", inset: 0, background: "rgba(28,35,51,.4)", zIndex: 100, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 },
+          onClick: (e) => { if (e.target === e.currentTarget) close(); },
+        },
+          React.createElement("div", { style: { background: "#fff", borderRadius: 14, width: "100%", maxWidth: 420, padding: 20, boxSizing: "border-box" } },
+            React.createElement("div", { style: { fontSize: 17, fontWeight: 700, color: "var(--aka)" } }, "二重登録ではありませんか？"),
+            React.createElement("div", { style: { fontSize: 13, color: "var(--ink)", fontWeight: 700, marginTop: 10 } }, part ? part.partNo + (part.partName ? "　" + part.partName : "") : ""),
+            React.createElement("div", { style: { background: "#fdf6f6", border: "1px solid #f0dbdb", borderRadius: 8, padding: "10px 12px", fontSize: 13, lineHeight: 1.7, color: "var(--ink)", marginTop: 10 } },
+              "この品番には、この日すでに ", React.createElement("b", null, h + "時間"), " が記録されています。",
+              React.createElement("br"),
+              "もう一度記録すると、この品番の合計は ", React.createElement("b", { style: { color: "var(--aka)" } }, (Math.round((doneHours + h) * 100) / 100) + "時間"), " になります。"
+            ),
+            // 工程の枚数を入れているとき：時間を足さずに枚数だけ記録できる（二重登録のいちばん多い原因への近道）
+            kPicked.length > 0 && !kWarn && React.createElement("button", { style: Object.assign({}, st.primaryBtn, btnBase), onClick: () => saveEntry("noHours") }, "時間は足さず、枚数だけ記録"),
+            React.createElement("button", { style: Object.assign({}, st.ghostBtn, btnBase), onClick: close }, "やめる（入力に戻る）"),
+            canAdd && React.createElement("button", { style: Object.assign({}, st.ghostBtn, btnBase, { color: "var(--aka)" }), onClick: () => saveEntry("force") }, "追加で " + h + "時間 を記録する")
+          )
+        );
+      })(),
       ui.kFixDlg && (function () {
         const d = ui.kFixDlg;
         const prog = ui.kFixProg;
