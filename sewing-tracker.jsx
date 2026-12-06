@@ -153,6 +153,7 @@ const INIT_UI = {
   kFixOpen: {},   // 記録一覧で開いている入力まとまり
   kFixDlg: null,  // 枚数修正ダイアログ { ids, title, sub, scope, qty }
   kFixProg: null, // 修正の進捗 { done, total, err }
+  recFixDlg: null, // 作業時間の訂正ダイアログ { id, hours, err, busy, newRec, added, confirmDel }
   vvAxis: "member",
   vvPeriod: "month",
   vvMonth: today().slice(0, 7),
@@ -257,18 +258,20 @@ function idsOnServer(data, body) {
   return ids.length > 0 && ids.every(function (id) { return arr.some(function (r) { return r && r.id === id; }); });
 }
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-async function gasAddSafe(body) {
+// noQueue=true のときは、失敗しても再送の待ち行列に積まない（訂正用。後から勝手に再送されると
+// 「古い記録＋新しい記録」の二重計上になるため、やり直しは利用者の再操作に任せる）
+async function gasAddSafe(body, noQueue) {
   try { await gasPostRaw(body); return; }
   catch (err) {
     await sleep(1500); // 実行中のdoPost（1〜3秒）が書き終わるのを待ってから確認
     try { if (idsOnServer(await gasLoad(), body)) return; } catch (e) {} // 実は保存成功（応答だけ失われた）
-    pushPending(body);
+    if (!noQueue) pushPending(body);
     throw err;
   }
 }
 
-async function gasAddRecord(record) {
-  await gasAddSafe({ action: "addRecord", record: record });
+async function gasAddRecord(record, noQueue) {
+  await gasAddSafe({ action: "addRecord", record: record }, noQueue);
 }
 
 async function gasDeleteRecord(recordId) {
@@ -418,6 +421,29 @@ function koteiStepPicked(offMap, stepId, qty) {
   if ((offMap || {})[stepId]) return false;
   return qty > 0;
 }
+
+// ── 作業時間の1日上限 ──
+// 同じ人・同じ日の合計がこの時間以上になる記録は保存させない（「88」「810」のような打ち間違いを防ぐ）。
+// 1日に10時間を超えて打つことはない、という前提（2026-12 社長決定）。
+const DAY_HOURS_LIMIT = 12;
+
+// 同じ人・同じ日の作業時間の合計。exceptId を渡すとその記録を除く（訂正のとき自分自身を数えないため）
+function dayHoursOf(records, memberId, date, exceptId) {
+  return (records || []).reduce(function (a, r) {
+    if (!r || r.memberId !== memberId || r.date !== date || r.id === exceptId) return a;
+    return a + (r.hours || 0);
+  }, 0);
+}
+
+// 保存してはいけない時間か。otherTotal＝その日のほかの記録の合計、hours＝今回入れる時間。
+// 数値でない・0以下・合計が上限以上（12ちょうども不可）のとき true。
+function dayHoursBlocked(otherTotal, hours) {
+  if (!(hours > 0)) return true;
+  return (otherTotal || 0) + hours >= DAY_HOURS_LIMIT;
+}
+
+// 訂正の保存が進行中か（二度押しによる二重保存を防ぐ。再描画を待たずに効かせるため state ではなく変数で持つ）
+let recFixInFlight = false;
 
 // 縫製工賃 = 受注単価 − プリーツ加工賃（加工賃込みの単価の品番は、加工分を除いて
 // 縫製の時間単価を出す。プリーツ品の1時間あたりが不当に高く出ないように）。
@@ -1063,6 +1089,47 @@ function App() {
     gasDeleteRecord(id).catch((e) => { console.error(e); setSaveError(true); }).finally(() => setSaving(false));
   }
 
+  // 作業時間の訂正（個人ページの行タップ）。GASに上書きアクションが無いため、
+  // 「新しい記録を追加 → 成功したら古い記録を削除」の順で行う。
+  // 逆順にしない：途中で失敗したとき、記録が消えるより重複が残る方が安全（重複は画面から消せる）。
+  // dlg＝いまのダイアログの状態。やり直しのときは同じ新レコード（同じid）を使い、二重追加を防ぐ。
+  function fixRecordHours(dlg) {
+    const old = data.records.find((r) => r.id === dlg.id);
+    if (!old || dlg.busy || recFixInFlight) return;
+    const h = parseFloat(dlg.hours);
+    // 追加済み（残りは古い記録の削除だけ）のときは、上限の再判定をしない（新レコードが合計に入っているため）
+    if (!dlg.added && dayHoursBlocked(dayHoursOf(data.records, old.memberId, old.date, old.id), h)) return;
+    recFixInFlight = true; // 画面の再描画より先に2回目が押されても、二重に保存しない
+    // 追加済み（前回は削除だけ失敗）ならそのレコードを使う。未追加なら作る（やり直し時は同じidで時間だけ差し替え）
+    const rec = dlg.added
+      ? dlg.newRec
+      : Object.assign({}, old, { id: (dlg.newRec && dlg.newRec.id) || genId(), hours: h });
+    // 工程外の時間は内数なので、訂正後の時間を超えないよう切り詰める
+    if (!dlg.added && rec.otherHours > h) rec.otherHours = h;
+    const base = Object.assign({}, dlg, { newRec: rec, confirmDel: false });
+    set({ recFixDlg: Object.assign({}, base, { busy: true, err: "" }) });
+    setSaving(true); setSaveError(false);
+    const addStep = dlg.added ? Promise.resolve() : gasAddRecord(rec, true).then(() => {
+      setData((prev) => Object.assign({}, prev, { records: prev.records.filter((r) => r.id !== rec.id).concat([rec]) }));
+    });
+    addStep.then(
+      () => gasDeleteRecord(old.id).then(
+        () => {
+          setData((prev) => Object.assign({}, prev, { records: prev.records.filter((r) => r.id !== old.id) }));
+          set({ recFixDlg: null });
+        },
+        (e) => {
+          console.error(e);
+          set({ recFixDlg: Object.assign({}, base, { busy: false, added: true, err: "新しい時間は保存できましたが、古い記録を消せませんでした。電波を確かめて、もう一度「保存」を押してください" }) });
+        }
+      ),
+      (e) => {
+        console.error(e);
+        set({ recFixDlg: Object.assign({}, base, { busy: false, err: "保存できませんでした。電波を確かめて、もう一度「保存」を押してください" }) });
+      }
+    ).finally(() => { recFixInFlight = false; setSaving(false); });
+  }
+
   function addQtyRecord() {
     const f = ui.qtyForm;
     if (!f.partId || !f.qty) return;
@@ -1150,6 +1217,8 @@ function App() {
     const koteiRecs = [];
     // 時間（工程外＝芯貼り・裁断・サポートなど工程表に載らない作業の時間を内数で持つ）
     if (f.hours && parseFloat(f.hours) > 0) {
+      // 1日の合計が上限以上になる時間は保存しない（画面側でもボタンを止めているが、ここが最終の砦）
+      if (dayHoursBlocked(dayHoursOf(data.records, f.memberId, date), parseFloat(f.hours))) return;
       const oh = f.otherOn ? Math.min(Math.max(parseFloat(f.other) || 0, 0), parseFloat(f.hours)) : 0;
       newRecord = { id: genId(), partId: f.partId, memberId: f.memberId, memberName: member.name, hours: parseFloat(f.hours), otherHours: oh, date: date };
     }
@@ -2220,6 +2289,9 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     const hoursEntered = !!(f.hours && parseFloat(f.hours) > 0);
     const doneHours = data.records.reduce((a, r) => a + ((r.memberId === f.memberId && r.partId === f.partId && r.date === f.date) ? (r.hours || 0) : 0), 0);
     const hoursOk = hoursEntered || doneHours > 0;
+    // 1日の上限：この人・この日のすでに記録済みの合計に、今回の時間を足して上限以上なら記録させない
+    const dayDoneHours = dayHoursOf(data.records, f.memberId, f.date);
+    const hoursOver = hoursEntered && dayHoursBlocked(dayDoneHours, parseFloat(f.hours));
     // 枚数を入れたのにチェック0件／枚数が1未満のパーツがあれば、記録するを止めて赤で知らせる。
     // 枚数を1つも入れていない日は従来どおり「時間だけの記録」として保存できる（既存の導線を変えない）。
     const kWarn = (function () {
@@ -2244,7 +2316,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
           ? kQtyVals.map((q) => kPicked.filter((x) => qtyOf(x.id) === q).length + "工程 × " + q + "枚").join(" ＋ ")
           : kPicked.length + "工程 ・のべ" + kPicked.reduce((a, x) => a + qtyOf(x.id), 0) + "枚")
         + " を記録します（計 約" + kMinutes + "分ぶんの生産価値）";
-    const ready = f.memberId && f.partId && hoursOk && !kWarn && (hoursEntered || kPicked.length > 0);
+    const ready = f.memberId && f.partId && hoursOk && !hoursOver && !kWarn && (hoursEntered || kPicked.length > 0);
 
     // 本日・本人の記録
     const myRecs = f.memberId ? data.records.filter((r) => r.memberId === f.memberId && r.date === f.date) : [];
@@ -2320,7 +2392,8 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
                         teamParts.map((p) => React.createElement("option", { key: p.id, value: p.id }, p.partNo + (p.partName ? " (" + p.partName + ")" : "")))
                       )
                 ),
-                f.partId && React.createElement(FormRow, { label: doneHours > 0 ? "作業時間（h）" : "作業時間（h）＊必須" }, React.createElement("input", { style: st.input, type: "number", placeholder: doneHours > 0 ? "追加の時間があれば" : "例: 3.5", min: "0", step: "0.5", value: f.hours, onChange: (e) => setMF({ hours: e.target.value }) })),
+                f.partId && React.createElement(FormRow, { label: doneHours > 0 ? "作業時間（h）" : "作業時間（h）＊必須" }, React.createElement("input", { style: st.input, type: "number", placeholder: doneHours > 0 ? "追加の時間があれば" : "例: 3.5", min: "0", max: String(DAY_HOURS_LIMIT - 0.5), step: "0.5", value: f.hours, onChange: (e) => setMF({ hours: e.target.value }) })),
+                f.partId && hoursOver && React.createElement("div", { style: { background: "#fdf6f6", border: "1px solid #f0dbdb", borderRadius: 10, padding: "10px 12px", margin: "-4px 0 10px", fontSize: 13, fontWeight: 600, color: "var(--aka)", lineHeight: 1.6 } }, "1日の合計が" + DAY_HOURS_LIMIT + "時間以上になるため記録できません" + (dayDoneHours > 0 ? "（この日はすでに " + (Math.round(dayDoneHours * 10) / 10) + "時間 記録済み）" : "") + "。時間を確かめてください"),
                 // 枚数が違う工程を続けて記録するときは、時間は空欄のまま。入れると同じ時間がもう一度積まれる
                 f.partId && doneHours > 0 && React.createElement("div", { style: { fontSize: 12, color: "var(--iquta)", background: "var(--iquta-bg)", borderRadius: 8, padding: "8px 12px", margin: "-4px 0 10px", lineHeight: 1.6 } }, "この品番の時間は今日すでに " + (Math.round(doneHours * 10) / 10) + "時間 記録済みです。枚数だけ足すときは空欄のままで記録できます"),
                 // 工程外の作業（芯貼り・裁断・サポートなど）は内数で申告 → 1時間あたりの分母から除外される
@@ -2961,8 +3034,26 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
 
       const todayStr = today();
 
+      // 1日の合計が上限以上＝打ち間違いの疑いがある日（赤で知らせる）
+      const dayTotal = (recs) => (recs || []).reduce((a, r) => a + (r.hours || 0), 0);
+      const isOverDay = (recs) => dayTotal(recs) >= DAY_HOURS_LIMIT;
+      // 記録1行。タップで時間の訂正ダイアログを開く（「今月の作業一覧」と「日付で絞り込み」の両方で使う）
+      const recRowEl = (r, selected) => React.createElement("button", {
+        key: r.id,
+        style: Object.assign({}, st.recRow, { width: "100%", minHeight: 48, textAlign: "left", cursor: "pointer", font: "inherit", color: "inherit", background: selected ? "#f0f4ff" : "#fff" }),
+        onClick: () => set({ recFixDlg: { id: r.id, hours: "", err: "", busy: false, newRec: null, added: false, confirmDel: false } })
+      },
+        React.createElement("div", { style: { flex: 1 } },
+          React.createElement("div", { style: { fontSize: 13, fontWeight: 700 } }, r.part ? r.part.partNo : "削除済み"),
+          r.part && r.part.partName && React.createElement("div", { style: { fontSize: 11, color: "#888" } }, r.part.partName)
+        ),
+        React.createElement("div", { style: { fontSize: 15, fontWeight: 700, color: r.hours >= DAY_HOURS_LIMIT ? "var(--aka)" : selected ? "var(--iquta)" : "inherit" } }, r.hours + "h"),
+        React.createElement("span", { style: { fontSize: 16, color: "#bbb" } }, "›")
+      );
+      const overNote = React.createElement("span", { style: { color: "var(--aka)", fontWeight: 700, marginLeft: 8 } }, "時間を確認（タップで訂正）");
+
       return React.createElement(Shell, null,
-        React.createElement(Header, { title: activeMember.name, back: () => set({ activeMemberId: null, calMonth: null }) }),
+        React.createElement(Header, { title: activeMember.name, back: () => set({ activeMemberId: null, calMonth: null, recFixDlg: null }) }),
         React.createElement(Body, null,
 
           React.createElement("div", { style: st.grid2 },
@@ -2991,19 +3082,20 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
                 const isToday = dateStr === todayStr;
                 const dow = (firstDay + d - 1) % 7;
                 const hasWork = recs.length > 0;
+                const over = dayHours >= DAY_HOURS_LIMIT; // 打ち間違いの疑い → 赤
                 return React.createElement("div", {
                   key: "day-" + i,
                   style: {
                     minHeight: 52, borderRadius: 8, padding: "4px 3px",
-                    background: isToday ? "var(--iquta)" : hasWork ? "var(--iquta-bg)" : "var(--paper)",
-                    border: isToday ? "none" : hasWork ? "1px solid #c8d8ff" : "1px solid #f0eeea",
+                    background: over ? "#fdf6f6" : isToday ? "var(--iquta)" : hasWork ? "var(--iquta-bg)" : "var(--paper)",
+                    border: over ? "2px solid var(--aka)" : isToday ? "none" : hasWork ? "1px solid #c8d8ff" : "1px solid #f0eeea",
                     cursor: hasWork ? "pointer" : "default",
                   },
                   onClick: () => hasWork && set({ calSelectedDate: dateStr })
                 },
-                  React.createElement("div", { style: { textAlign: "center", fontSize: 11, fontWeight: isToday ? 700 : 400, color: isToday ? "#fff" : dow === 0 ? "#c00" : dow === 6 ? "var(--iquta)" : "#555", marginBottom: 2 } }, d),
+                  React.createElement("div", { style: { textAlign: "center", fontSize: 11, fontWeight: isToday ? 700 : 400, color: over ? "var(--aka)" : isToday ? "#fff" : dow === 0 ? "#c00" : dow === 6 ? "var(--iquta)" : "#555", marginBottom: 2 } }, d),
                   hasWork && React.createElement("div", { style: { textAlign: "center" } },
-                    React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: isToday ? "#7df" : "var(--iquta)" } }, dayHours.toFixed(1) + "h"),
+                    React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: over ? "var(--aka)" : isToday ? "#7df" : "var(--iquta)" } }, dayHours.toFixed(1) + "h"),
                     recs.length > 1 && React.createElement("div", { style: { fontSize: 9, color: isToday ? "#adf" : "#aaa" } }, recs.length + "件")
                   )
                 );
@@ -3014,39 +3106,75 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
           ui.calSelectedDate && ui.calSelectedDate.slice(0, 7) === calMonth
             ? React.createElement("div", null,
                 React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 } },
-                  React.createElement("div", { style: st.sectionLabel }, ui.calSelectedDate.slice(5).replace("-", "/") + " の作業"),
+                  React.createElement("div", { style: st.sectionLabel }, ui.calSelectedDate.slice(5).replace("-", "/") + " の作業", isOverDay(dayMap[ui.calSelectedDate]) && overNote),
                   React.createElement("button", { style: st.ghostBtn, onClick: () => set({ calSelectedDate: null }) }, "✕")
                 ),
-                (dayMap[ui.calSelectedDate] || []).map((r) =>
-                  React.createElement("div", { key: r.id, style: Object.assign({}, st.recRow, { background: "#f0f4ff" }) },
-                    React.createElement("div", { style: { flex: 1 } },
-                      React.createElement("div", { style: { fontSize: 13, fontWeight: 700 } }, r.part ? r.part.partNo : "削除済み"),
-                      r.part && r.part.partName && React.createElement("div", { style: { fontSize: 11, color: "#888" } }, r.part.partName)
-                    ),
-                    React.createElement("div", { style: { fontSize: 15, fontWeight: 700, color: "var(--iquta)" } }, r.hours + "h")
-                  )
-                )
+                (dayMap[ui.calSelectedDate] || []).map((r) => recRowEl(r, true))
               )
             : monthRecs.length > 0 && React.createElement("div", null,
-                React.createElement(SectionLabel, null, "今月の作業一覧（日付をタップで絞り込み）"),
+                React.createElement(SectionLabel, null, "今月の作業一覧（行をタップで時間を訂正）"),
                 Object.entries(dayMap).sort((a, b) => b[0].localeCompare(a[0])).map(([date, recs]) =>
                   React.createElement("div", { key: date, style: { marginBottom: 10 } },
                     React.createElement("div", { style: { fontSize: 11, color: "#aaa", marginBottom: 4 } },
-                      date.slice(5).replace("-", "/") + "（" + ["日","月","火","水","木","金","土"][new Date(date).getDay()] + "）"
+                      date.slice(5).replace("-", "/") + "（" + ["日","月","火","水","木","金","土"][new Date(date).getDay()] + "）",
+                      isOverDay(recs) && overNote
                     ),
-                    recs.map((r) =>
-                      React.createElement("div", { key: r.id, style: st.recRow },
-                        React.createElement("div", { style: { flex: 1 } },
-                          React.createElement("div", { style: { fontSize: 13, fontWeight: 700 } }, r.part ? r.part.partNo : "削除済み"),
-                          r.part && r.part.partName && React.createElement("div", { style: { fontSize: 11, color: "#888" } }, r.part.partName)
-                        ),
-                        React.createElement("div", { style: { fontSize: 14, fontWeight: 700 } }, r.hours + "h")
-                      )
-                    )
+                    recs.map((r) => recRowEl(r, false))
                   )
                 )
               )
         ),
+        // 作業時間の訂正。直せるのは時間だけ（日付・品番を間違えたときは削除して入れ直す）
+        ui.recFixDlg && (function () {
+          const d = ui.recFixDlg;
+          // 追加済みで古い記録の削除だけ残っているときも、元の記録は data に残っているのでそのまま引ける
+          const rec = data.records.find((r) => r.id === d.id);
+          if (!rec) return null;
+          const part = data.parts.find((p) => p.id === rec.partId);
+          const others = dayHoursOf(data.records, rec.memberId, rec.date, rec.id) - (d.added && d.newRec ? d.newRec.hours : 0);
+          const h = parseFloat(d.hours);
+          const typed = d.hours !== "";
+          const blocked = dayHoursBlocked(others, h);
+          const canSave = !d.busy && (d.added || !blocked);
+          const close = () => { if (!d.busy) set({ recFixDlg: null }); };
+          const patch = (x) => set({ recFixDlg: Object.assign({}, d, x) });
+          return React.createElement("div", {
+            style: { position: "fixed", inset: 0, background: "rgba(28,35,51,.4)", zIndex: 100, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 },
+            onClick: (e) => { if (e.target === e.currentTarget) close(); },
+          },
+            React.createElement("div", { style: { background: "#fff", borderRadius: 14, width: "100%", maxWidth: 420, padding: 20, boxSizing: "border-box" } },
+              React.createElement("div", { style: { fontSize: 17, fontWeight: 700 } }, "作業時間の訂正"),
+              React.createElement("div", { style: { fontSize: 13, color: "var(--ink)", fontWeight: 700, marginTop: 10 } }, part ? part.partNo + (part.partName ? "　" + part.partName : "") : "削除済みの品番"),
+              React.createElement("div", { style: { fontSize: 12, color: "var(--soft)", marginTop: 2 } }, rec.date.slice(5).replace("-", "/") + " ・ 現在 " + rec.hours + "h"),
+              // 入力欄は空で開く（今の値の後ろに打ち足して「810」のようになる事故を防ぐ）
+              React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8, margin: "14px 0 10px" } },
+                React.createElement("span", { style: { fontSize: 13, color: "var(--soft)" } }, "正しい時間"),
+                React.createElement("input", { style: Object.assign({}, st.input, { width: 110, textAlign: "center", fontWeight: 700, color: "var(--iquta)", height: 46 }), type: "number", inputMode: "decimal", min: "0", max: String(DAY_HOURS_LIMIT - 0.5), step: "0.5", placeholder: "例: 8", value: d.hours, disabled: d.busy || d.added, onChange: (e) => patch({ hours: e.target.value, err: "", confirmDel: false }) }),
+                React.createElement("span", { style: { fontSize: 13, color: "var(--soft)" } }, "時間")
+              ),
+              !d.err && React.createElement("div", { style: Object.assign({ borderRadius: 8, padding: "10px 12px", fontSize: 13, lineHeight: 1.7 }, typed && blocked ? { background: "#fdf6f6", border: "1px solid #f0dbdb", color: "var(--aka)", fontWeight: 600 } : { background: "var(--iquta-bg)", color: "var(--ink)" }) },
+                !typed ? "正しい時間を入れてください"
+                  : !(h > 0) ? "0より大きい時間を入れてください"
+                  : blocked ? "この日の合計が" + DAY_HOURS_LIMIT + "時間以上になるため保存できません" + (others > 0 ? "（ほかの記録 " + (Math.round(others * 10) / 10) + "h）" : "")
+                  : [rec.hours + "h を ", React.createElement("b", { key: "h", style: { color: "var(--iquta)", fontSize: 15 } }, h + "h"), " に直します"]
+              ),
+              d.busy && React.createElement("div", { style: { fontSize: 12, color: "var(--soft)", marginTop: 10 } }, "保存中…"),
+              d.err && React.createElement("div", { style: { background: "#fdf6f6", border: "1px solid #f0dbdb", borderRadius: 8, padding: "10px 12px", fontSize: 12, color: "var(--aka)", fontWeight: 600, lineHeight: 1.6 } }, d.err),
+              React.createElement("div", { style: { display: "flex", gap: 10, marginTop: 16 } },
+                React.createElement("button", { style: Object.assign({}, st.ghostBtn, { flex: 1, minHeight: 46 }), disabled: d.busy, onClick: close }, "やめる"),
+                React.createElement("button", { style: Object.assign({}, st.primaryBtn, { flex: 1, marginTop: 0, minHeight: 46, opacity: canSave ? 1 : 0.35 }), disabled: !canSave, onClick: () => fixRecordHours(d) }, "保存")
+              ),
+              // 削除は誤タップ防止のため2段階（1回目で文言が変わり、2回目で消す）
+              !d.added && React.createElement("div", { style: { textAlign: "center", marginTop: 18 } },
+                React.createElement("button", {
+                  style: { background: d.confirmDel ? "var(--aka)" : "none", color: d.confirmDel ? "#fff" : "var(--aka)", border: "none", borderRadius: 8, padding: "10px 16px", fontSize: 13, fontWeight: 600, cursor: "pointer", minHeight: 44 },
+                  disabled: d.busy,
+                  onClick: () => { if (!d.confirmDel) { patch({ confirmDel: true }); return; } deleteRecord(rec.id); set({ recFixDlg: null }); }
+                }, d.confirmDel ? "本当に削除する（もう一度押す）" : "この記録を削除")
+              )
+            )
+          );
+        })(),
         React.createElement(SI)
       );
     }
