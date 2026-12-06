@@ -500,6 +500,14 @@ function kanryoTeamsOf(f) {
   if (Array.isArray(f.kaTeams)) return f.kaTeams;
   return (f.kaTeam && f.kaTeam !== "all") ? [f.kaTeam] : [];
 }
+// 共有用出力の「チーム」列に出す担当名。紙幅を節約するため「Aチーム」→「A」と短く出す。
+// 外注は「外注」、担当が決まっていない品番は「—」。
+function shareTeamLabel(part) {
+  if (!part || !part.assignee || part.assignee === "未割当") return "—";
+  if (part.assigneeType === "outsource") return "外注";
+  return part.assignee.replace(/チーム$/, "") || part.assignee;
+}
+
 function kanryoFiltered(kaAll, f) {
   // チーム絞り込み: 「全体」(未選択)は外注も含む全件。チーム選択時は選んだチームの自社分のみ（外注は除く）
   const teams = kanryoTeamsOf(f);
@@ -4760,15 +4768,16 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
           sorted.length > 0 && React.createElement(React.Fragment, null,
             React.createElement("div", { style: { fontSize: 13, fontWeight: 700, marginBottom: 10 } }, "品番一覧"),
             React.createElement("div", { className: "ka-tablescroll", style: { overflowX: "auto", WebkitOverflowScrolling: "touch" } },
-              React.createElement("table", { style: { borderCollapse: "collapse", width: "100%", minWidth: money ? 560 : 480 } },
+              React.createElement("table", { style: { borderCollapse: "collapse", width: "100%", minWidth: money ? 610 : 530 } },
                 React.createElement("thead", null, React.createElement("tr", null,
-                  th("品番", "left"), th("客先", "left"), th("枚数"), th("時間"),
+                  th("品番", "left"), th("客先", "left"), th("チーム", "left"), th("枚数"), th("時間"),
                   money && th("売上"),
                   th("1時間当たり")
                 )),
                 React.createElement("tbody", null, sorted.map((p) => React.createElement("tr", { key: p.id },
                   td(p.partNo, "left"),
                   td(p.brandName || "客先未設定", "left"),
+                  td(shareTeamLabel(p), "left"), // 担当チーム（A・B・C・サンプル・外注）
                   td((p.qty || 0) + "枚"),
                   td(p.totalHours > 0 ? fmtHours(p.totalHours) : "—"),
                   money && td("¥" + Math.round(sewSalesOf(p)).toLocaleString()),
