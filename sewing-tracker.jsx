@@ -4620,6 +4620,8 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
               React.createElement("div", { style: { fontSize: 22, fontWeight: 700 } }, kaAvgRate !== null ? "¥" + Math.round(kaAvgRate).toLocaleString() : "—")
             )
           ),
+          // 総作業時間は「完了月」で集めた数字。月の稼働時間と読み違えやすいので、必ず一行で断っておく
+          React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,.9)", marginTop: 10, lineHeight: 1.6 } }, "※総作業時間は、完了した品番にかけた時間の合計です（その月に作業した時間ではありません）"),
           kaAvgRate !== null && React.createElement("div", { style: { fontSize: 10, color: "rgba(255,255,255,.75)", marginTop: 8 } }, "※プリーツ加工賃を除いた縫製工賃で計算" + (kaWithHours.length < kaCount ? "（時間記録のある" + kaWithHours.length + "件）" : ""))
         ),
         kaSorted.length === 0 && React.createElement("div", { style: { background: "#fff", border: "1px solid var(--line)", borderRadius: 12, padding: 24, textAlign: "center", color: "var(--soft)", fontSize: 14 } }, "該当する完了品番はありません"),
