@@ -11,14 +11,19 @@ const TEAM_COLORS = {
 };
 const STATUSES = ["未着手", "裁断済み", "仕掛り中", "完了"];
 
-function today() { return new Date().toISOString().slice(0, 10); }
-// 端末ローカルの今日(YYYY-MM-DD)。today()はUTC基準なのでJSTの朝9時前は前日になる。
-// 完了日の未来日チェックにはこちらを使い、当日を誤って弾かないようにする（保存する値の形式はtoday()と同じ）
-function localToday() { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
-function isFutureDate(ds) { return !!ds && ds > localToday(); }
-function daysAgo(n) { const d = new Date(); d.setDate(d.getDate() - n); return d.toISOString().slice(0, 10); }
+// ── 日付の文字列づくり（ここ1か所にまとめる） ──
+// Date を、端末の日付（日本時間）で "YYYY-MM-DD" にする。
+// 注意: toISOString() は UTC の日付を返すので、日本では1日前にずれることがある
+// （朝9時前の「今日」が前日になる／0時ちょうどの日付が前日になる）。日付づくりには使わないこと。
+function ymdLocal(d) { return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
+// 今日（端末の日付）
+function today() { return ymdLocal(new Date()); }
+// 未来の日付かどうか（完了日のチェック用。当日は未来ではない）
+function isFutureDate(ds) { return !!ds && ds > today(); }
+// 今日からn日前
+function daysAgo(n) { return addDaysStr(today(), -n); }
 // 日付文字列(YYYY-MM-DD)をn日ずらす。成績表と個人推移で前期比の期間定義を一致させるため共通化
-function shiftDate(ds, n) { const d = new Date(ds + "T00:00:00"); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); }
+function shiftDate(ds, n) { return addDaysStr(ds, n); }
 function genId() { return Math.random().toString(36).slice(2, 9); }
 function fmt(d) { return d ? d.slice(5).replace("-", "/") : "—"; }
 function diffDays(a, b) {
@@ -69,7 +74,7 @@ function isWorkday(dateStr, companyCalendar) {
 function addDaysStr(dateStr, n) {
   const d = new Date(dateStr + "T00:00:00");
   d.setDate(d.getDate() + n);
-  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  return ymdLocal(d);
 }
 // 開始日から「稼働日数」ぶん進めた完了予定日（開始日が稼働日なら1日目と数える）。
 // 完了予定日は保存しない: 真実は開始日+稼働日数+会社カレンダーだけ（カレンダー修正で全バーが自動追随）。
@@ -1895,7 +1900,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
           React.createElement(FormRow, { label: "納期" }, React.createElement("input", { style: st.input, type: "date", value: f.deadline || "", onChange: (e) => setEP({ deadline: e.target.value }) })),
           // 完了日の修正。完了済み（closedAtあり）の品番だけ表示。進行中の品番には出さない（完了は必ず「完了にする」操作から）
           f.isClosed && React.createElement(FormRow, { label: "完了日（さかのぼって修正できます・未来日は不可）" },
-            React.createElement("input", { style: Object.assign({}, st.input, { minHeight: 44 }), type: "date", max: localToday(), value: f.closedAt || "", onChange: (e) => setEP({ closedAt: e.target.value }) }),
+            React.createElement("input", { style: Object.assign({}, st.input, { minHeight: 44 }), type: "date", max: today(), value: f.closedAt || "", onChange: (e) => setEP({ closedAt: e.target.value }) }),
             React.createElement("div", { style: { fontSize: 11, color: "var(--soft)", marginTop: 4, lineHeight: 1.5 } }, "完了分析・完了ボックスの月はこの日付で集計されます。進行中に戻すには品番詳細の「再開する」を使ってください")
           ),
           !isOut && React.createElement("div", { style: { display: "flex", gap: 10 } },
@@ -2109,7 +2114,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
         !p.closedAt && React.createElement("div", { style: { marginTop: 20 } },
           React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 10, marginBottom: 8 } },
             React.createElement("div", { style: { fontSize: 12, color: "#888", whiteSpace: "nowrap" } }, "完了日"),
-            React.createElement("input", { style: Object.assign({}, st.input, { flex: 1, minHeight: 44 }), type: "date", max: localToday(), value: (ui.closeDateFor === p.id && ui.closeDateInput) || today(), onChange: (e) => set({ closeDateFor: p.id, closeDateInput: e.target.value }) })
+            React.createElement("input", { style: Object.assign({}, st.input, { flex: 1, minHeight: 44 }), type: "date", max: today(), value: (ui.closeDateFor === p.id && ui.closeDateInput) || today(), onChange: (e) => set({ closeDateFor: p.id, closeDateInput: e.target.value }) })
           ),
           React.createElement("button", { style: Object.assign({}, st.closeBtn, { minHeight: 44 }), onClick: () => { if (submitClose(p.id, ui.closeDateFor === p.id ? ui.closeDateInput : "")) set({ screen: "master" }); } }, "この品番を完了にする")
         ),
@@ -2369,7 +2374,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
       const h = data.records.reduce((a, r) => a + (r.memberId === f.memberId && r.date === ds && hasSheetMap[r.partId] ? Math.max(0, (r.hours || 0) - (r.otherHours || 0)) : 0), 0);
       return (h > 0 && v > 0) ? v / h : 0;
     };
-    const dsAt = (off) => { const d = new Date((f.date || today()) + "T00:00:00"); d.setDate(d.getDate() - off); return d.toISOString().slice(0, 10); };
+    const dsAt = (off) => addDaysStr(f.date || today(), -off); // 選んでいる日からoff日前
     // 大事にする順: 無理をなくす → 効率の伸びを認める → 無理なく・無駄なく・効率よくの日替わり
     const cheer = (() => {
       if (dayValue <= 0) return "";
@@ -2507,9 +2512,8 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
             const mode = ui.heroMode === "qty" ? "qty" : ui.heroMode === "yen" ? "yen" : "rate";
             const week = [];
             for (let i = 6; i >= 0; i--) {
-              const d = new Date((f.date || today()) + "T00:00:00");
-              d.setDate(d.getDate() - i);
-              const ds = d.toISOString().slice(0, 10);
+              const ds = addDaysStr(f.date || today(), -i); // 選んでいる日が右端（i=0）になる
+              const d = new Date(ds + "T00:00:00"); // 曜日の表示用（dsと同じ日）
               const recs = (data.koteiRecords || []).filter(function (r) { return r.memberId === f.memberId && r.date === ds; });
               const yenSum = recs.reduce(function (a, r) { return a + koteiValue(r, data.parts); }, 0);
               const hSum = data.records.reduce(function (a, r) { return a + (r.memberId === f.memberId && r.date === ds && hasSheetMap[r.partId] ? Math.max(0, (r.hours || 0) - (r.otherHours || 0)) : 0); }, 0);
@@ -5832,7 +5836,7 @@ function PartCard(p) {
     ),
     // 完了日つきの完了ボタン。既定は今日なので従来どおりボタン1タップで完了できる
     !p.done && React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8 } },
-      React.createElement("input", { style: Object.assign({}, st.input, { width: 150, flex: "0 0 auto", minHeight: 44, fontSize: 14, padding: "8px 10px" }), type: "date", max: localToday(), value: closeDate || today(), onChange: (e) => setCloseDate(e.target.value), "aria-label": "完了日" }),
+      React.createElement("input", { style: Object.assign({}, st.input, { width: 150, flex: "0 0 auto", minHeight: 44, fontSize: 14, padding: "8px 10px" }), type: "date", max: today(), value: closeDate || today(), onChange: (e) => setCloseDate(e.target.value), "aria-label": "完了日" }),
       React.createElement("button", { style: Object.assign({}, st.closeBtn, { flex: 1, minHeight: 44 }), onClick: () => { if (p.onClose(closeDate)) setCloseDate(""); } }, "この品番を完了にする")
     ),
     p.done && React.createElement("button", { style: Object.assign({}, st.closeBtn, { background: "#e8e6e0", color: "#777" }), onClick: p.onReopen }, "再開する")

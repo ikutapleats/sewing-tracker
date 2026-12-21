@@ -33,10 +33,12 @@ function extractConstObj(name) {
 
 /* eslint-disable no-eval */
 const isWorkday = eval("(" + extractFn("isWorkday") + ")");
+// addDaysStr は ymdLocal（日付の文字列づくり）に依存するため、先に同じスコープへ置く
+const ymdLocal = eval("(" + extractFn("ymdLocal") + ")");
 const addDaysStr = eval("(" + extractFn("addDaysStr") + ")");
 // calcEndDate は isWorkday / addDaysStr に依存するため、3関数をまとめて同一スコープで評価する
 const calcEndDate = eval(
-  extractFn("addDaysStr") + "\n" + extractFn("isWorkday") + "\n" + extractFn("calcEndDate") + "\ncalcEndDate;"
+  extractFn("ymdLocal") + "\n" + extractFn("addDaysStr") + "\n" + extractFn("isWorkday") + "\n" + extractFn("calcEndDate") + "\ncalcEndDate;"
 );
 const CAL = extractConstObj("COMPANY_CALENDAR_DEFAULTS");
 
