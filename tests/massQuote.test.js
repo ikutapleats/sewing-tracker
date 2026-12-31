@@ -23,8 +23,8 @@ if (ds < 0) throw new Error("QUOTE_DEFAULTS が見つかりません");
 const defaults = src.slice(ds, src.indexOf("\n};", ds) + 3);
 
 const api = new Function(defaults + "\n" +
-  ["lotUpPct", "roundUp10", "quoteInputOf", "quoteInputUnchanged", "quoteUntouched", "calcMassQuote", "lotPriceTable", "quoteSettingsOf", "parseQuoteSettings", "massPartNoOf"].map(extractFn).join("\n") +
-  "return { QUOTE_DEFAULTS, lotUpPct, roundUp10, quoteInputOf, quoteInputUnchanged, quoteUntouched, calcMassQuote, lotPriceTable, quoteSettingsOf, parseQuoteSettings, massPartNoOf };")();
+  ["lotUpPct", "roundUp10", "quoteInputOf", "quoteInputUnchanged", "quoteUntouched", "calcMassQuote", "lotPriceTable", "quoteSettingsOf", "quoteSettingsFor", "lotPctsOf", "parseQuoteSettings", "massPartNoOf"].map(extractFn).join("\n") +
+  "return { QUOTE_DEFAULTS, lotUpPct, roundUp10, quoteInputOf, quoteInputUnchanged, quoteUntouched, calcMassQuote, lotPriceTable, quoteSettingsOf, quoteSettingsFor, lotPctsOf, parseQuoteSettings, massPartNoOf };")();
 
 const S = api.quoteSettingsOf({});
 const calc = (sewMin, lotQty, secondaryYen) => api.calcMassQuote({ sewMin, lotQty, secondaryYen: secondaryYen || 0 }, S);
@@ -185,5 +185,42 @@ assert.strictEqual(same({ sewMin: "30", lotQty: "50", patternCutYen: "0" }), tru
 assert.strictEqual(same({ sewMin: "30", lotQty: "50", patternCutYen: "100" }), false);
 assert.strictEqual(same({ sewMin: "30", lotQty: "50", patternCutYen: "100.0" }, Object.assign({ patternCutYen: 100 }, mq)), true);
 assert.strictEqual(api.quoteUntouched({ massEstMin: 40 }, { sewMin: "40", patternCutYen: "100" }), false);
+
+// 17) 品番ごとのロット割増率の上書き（社長決定 2026-12-31）
+assert.strictEqual(api.quoteSettingsFor(S, null), S);
+assert.strictEqual(api.quoteSettingsFor(S, undefined), S);
+assert.strictEqual(api.quoteSettingsFor(S, "20"), S);
+assert.strictEqual(api.quoteSettingsFor(S, [null, null, null, null]), S);
+assert.strictEqual(api.quoteSettingsFor(S, ["", "", "", ""]), S);
+const own = api.quoteSettingsFor(S, [null, 0, 20, 250]);
+assert.notStrictEqual(own, S);
+assert.deepStrictEqual(own.lotTiers.map((t) => t.pct), [50, 0, 20, 10]); // 250 は範囲外なので設定の値
+assert.deepStrictEqual(own.lotTiers.map((t) => t.maxQty), [10, 30, 60, 99]);
+assert.deepStrictEqual(S.lotTiers.map((t) => t.pct), [50, 30, 15, 10]); // 元の設定は変えない
+assert.strictEqual(api.lotPctsOf(undefined), null);
+assert.strictEqual(api.lotPctsOf({ lotPcts: null }), null);
+assert.strictEqual(api.lotPctsOf({ lotPcts: ["", "", "", ""] }), null);
+assert.strictEqual(api.lotPctsOf({ lotPcts: ["250", "-1", "abc", ""] }), null);
+assert.deepStrictEqual(api.lotPctsOf({ lotPcts: ["50", "0", "", "201"] }), [50, 0, null, null]);
+
+const pcts = [50, 30, 20, 10];
+const pstr = ["50", "30", "20", "10"];
+const base = { sewMin: "30", lotQty: "50" };
+const withP = (lotPcts) => Object.assign({ lotPcts }, base);
+assert.strictEqual(same(withP(null), Object.assign({ lotPcts: null }, mq)), true);
+assert.strictEqual(same(withP(null)), true); // 以前の見積もり（lotPcts なし）
+assert.strictEqual(same(withP(pstr)), false);
+assert.strictEqual(same(withP(null), Object.assign({ lotPcts: pcts }, mq)), false);
+assert.strictEqual(same(withP(pstr), Object.assign({ lotPcts: pcts }, mq)), true);
+assert.strictEqual(same(withP(["50", "30", "25", "10"]), Object.assign({ lotPcts: pcts }, mq)), false);
+assert.strictEqual(same(withP(["50", "30", "0", "10"]), Object.assign({ lotPcts: [50, 30, null, 10] }, mq)), false); // 空欄と 0% は別
+assert.strictEqual(api.quoteUntouched({ massEstMin: 40 }, { sewMin: "40", lotPcts: pstr }), false);
+assert.strictEqual(api.quoteUntouched({ massEstMin: 40 }, { sewMin: "40", lotPcts: null }), true);
+
+// 検算: 31〜60枚を 20% にすると 1950+390+292.5+97.5 = 2730（上書きなしは 2,640）
+const O = api.quoteSettingsFor(S, pcts);
+assert.deepStrictEqual([q({}, O).lotUp, q({}, O).raw, q({}, O).unitPrice], [390, 2730, 2730]);
+assert.strictEqual(q({ lotQty: 100 }, O).unitPrice, 2340); // どの区分にも当たらない
+assert.strictEqual(q({}, api.quoteSettingsFor(S, api.lotPctsOf({ lotPcts: ["", "", "", ""] }))).unitPrice, 2640);
 
 console.log("massQuote: OK");
