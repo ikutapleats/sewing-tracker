@@ -234,7 +234,7 @@ function planHasData(plan) {
 
 const INIT_UI = {
   screen: "home", selectedTeam: null, userRole: null,
-  addPartForm: { partNo: "", partName: "", unitPrice: "", pleatsPrice: "", qty: "", estMinPerUnit: "", deadline: "", status: "未着手", note: "", assignee: "未割当", assigneeType: "team", vendorId: "", sellPrice: "", vendorPrice: "", brandId: "", workMonth: today().slice(0, 7), plan: emptyPlan() },
+  addPartForm: { partNo: "", partName: "", unitPrice: "", pleatsPrice: "", qty: "", estMinPerUnit: "", deadline: "", status: "未着手", note: "", assignee: "未割当", assigneeType: "team", vendorId: "", sellPrice: "", vendorPrice: "", brandId: "", workMonth: today().slice(0, 7), plan: emptyPlan(), sampleId: null },
   editPartForm: null,
   memberForm: { memberId: "", partId: "", hours: "", other: "", otherOn: false, date: today() },
   // 完成枚数のまとめ入力（リーダー画面）。vals は 品番ID → 入力中の文字列。other は「ほかの日」の日付欄を開いているか。date は "" なら記録時点の今日（画面を開いたまま日付をまたいでも前日に入らないように）
@@ -261,7 +261,10 @@ const INIT_UI = {
   salesMonth: null,
   salesTeam: "all",
   salesSelectedDate: null,
-  sampleForm: null,
+  sampleForm: null, // サンプル編集の入力値。量産見積もり欄は sampleForm.quote（sewMin・secondaryYen・secondaryNote・lotQty の文字列）
+  sampleDetailId: null, // サンプル詳細（ズレ比較）で開いているサンプルの id
+  quoteForm: null, // MQ設定画面の見積もり係数の編集中の値（文字列）
+  quoteSaved: false, // MQ設定画面で係数を保存した直後の表示
   koteiPartId: null,
   koteiReturn: "part_detail",
   koteiSearch: "",
@@ -357,6 +360,146 @@ function mqWageForTeam(team, mqSettings) {
   if (typeof saved === "number" && saved > 0) return saved;
   if (MQ_DEFAULT_TEAM_WAGES[team] > 0) return MQ_DEFAULT_TEAM_WAGES[team];
   return dflt;
+}
+
+// ── 量産見積もり ────────────────────────────────────────────
+// 社長決定 2026-12-31。割増は縫製料金だけに掛ける。裁断・仕上げは割増前の縫製料金に掛ける。
+// 2次加工は対象外。合計を10円単位で切り上げ。
+// ここは既定値。mqSettings.quote に保存値があればそちらを使う（読み出しは quoteSettingsOf の1か所）
+const QUOTE_DEFAULTS = {
+  yenPerMin: 65,        // 分単価（円/分）
+  cutPct: 10,           // 裁断賃（縫製料金に対する %）
+  finishPct: 5,         // 仕上げ（縫製料金に対する %）
+  // ロット割増。maxQty 以下の枚数に pct を掛ける。昇順。どれにも当たらなければ 0%
+  lotTiers: [
+    { maxQty: 10, pct: 50 },
+    { maxQty: 30, pct: 30 },
+    { maxQty: 60, pct: 15 },
+    { maxQty: 99, pct: 10 },
+  ],
+};
+// 枚数に当たるロット割増率（%）。tiers は maxQty 昇順。枚数が未入力（0以下・数値でない）なら 0
+function lotUpPct(qty, tiers) {
+  if (!(qty > 0)) return 0;
+  const hit = (tiers || []).find((t) => qty <= t.maxQty);
+  return hit ? hit.pct : 0;
+}
+// 10円単位で切り上げ（2541 → 2550、2540 → 2540）。0 以下は 0。
+// 小数の計算誤差（2540.0000001 など）で1段上がらないよう、先に 0.01 円で丸める
+function roundUp10(yen) {
+  if (!(yen > 0)) return 0;
+  return Math.ceil(Math.round(yen * 100) / 1000) * 10;
+}
+// 見積もり欄の入力（文字列）を数値にそろえる。保存・画面の計算・変更の判定で同じ数値化を使う
+function quoteInputOf(form) {
+  const f = form || {};
+  const pos = (v) => Number(v) > 0 ? Number(v) : 0;
+  return { sewMin: Number(f.sewMin) || 0, secondaryYen: pos(f.secondaryYen), secondaryNote: (f.secondaryNote || "").trim(), lotQty: pos(f.lotQty) };
+}
+// 量産見積もり（1着あたり）。input は数値の sewMin（分/着）・secondaryYen（2次加工 円/着）・lotQty（想定枚数）。
+// 縫製時間が 1 分未満・数値でないときは null。内訳は丸めず、丸めは単価の1回だけ。
+// noLot は「枚数未入力のため割増なし」（100枚以上と同じ扱い）
+function calcMassQuote(input, settings) {
+  const sewMin = input ? input.sewMin : null;
+  if (typeof sewMin !== "number" || !Number.isFinite(sewMin) || sewMin < 1) return null;
+  const sew = sewMin * settings.yenPerMin;
+  const noLot = !(input.lotQty > 0);
+  const lotPct = lotUpPct(input.lotQty, settings.lotTiers);
+  const lotUp = sew * lotPct / 100; // 割増は縫製料金だけ
+  const cut = sew * settings.cutPct / 100; // 裁断・仕上げは割増前の縫製料金に掛ける
+  const finish = sew * settings.finishPct / 100;
+  const secondary = Number(input.secondaryYen) > 0 ? Number(input.secondaryYen) : 0; // 2次加工は割増の対象外
+  const raw = sew + lotUp + cut + finish + secondary;
+  return { sew: sew, lotPct: lotPct, lotUp: lotUp, cut: cut, finish: finish, secondary: secondary, raw: raw, unitPrice: roundUp10(raw), noLot: noLot };
+}
+// ロット別の単価表。各区分の上限枚数と、最後の区分の上限+1枚（既定なら100枚）で計算する。
+// 見積もりできない入力（縫製時間なし）のときは空配列
+function lotPriceTable(input, settings) {
+  if (!calcMassQuote(input, settings)) return [];
+  const tiers = settings.lotTiers;
+  const rows = tiers.map((t, i) => ({
+    label: i === 0 ? t.maxQty + "枚以下" : (tiers[i - 1].maxQty + 1) + "〜" + t.maxQty + "枚",
+    qty: t.maxQty,
+  }));
+  const over = tiers[tiers.length - 1].maxQty + 1;
+  rows.push({ label: over + "枚以上", qty: over });
+  return rows.map((r) => Object.assign(r, { unitPrice: calcMassQuote(Object.assign({}, input, { lotQty: r.qty }), settings).unitPrice }));
+}
+// 保存されている係数（data.mqSettings.quote）に既定値を重ねて返す。数値でない値・負の値は既定値に戻す。
+// 返り値は毎回新しいオブジェクト（見積もりに写しとして保存しても、既定値と共有しない）
+function quoteSettingsOf(data) {
+  const saved = (data && data.mqSettings && data.mqSettings.quote) || {};
+  const isNum = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+  const pick = (key) => isNum(saved[key]) ? saved[key] : QUOTE_DEFAULTS[key];
+  const t = saved.lotTiers;
+  const tiersOk = Array.isArray(t) && t.length === 4 && t.every((x) => x && isNum(x.maxQty) && isNum(x.pct));
+  return {
+    yenPerMin: saved.yenPerMin > 0 ? pick("yenPerMin") : QUOTE_DEFAULTS.yenPerMin,
+    cutPct: pick("cutPct"),
+    finishPct: pick("finishPct"),
+    lotTiers: (tiersOk ? t : QUOTE_DEFAULTS.lotTiers).map((x) => ({ maxQty: x.maxQty, pct: x.pct })),
+  };
+}
+// 設定画面の入力（文字列）を数値にして検証する。
+// form は yenPerMin・cutPct・finishPct と、4段の lotTiers（各 maxQty・pct）。
+// 返り値は settings を持つオブジェクト、不正なら error を持つオブジェクト
+function parseQuoteSettings(form) {
+  const f = form || {};
+  const num = (v) => String(v === undefined || v === null ? "" : v).trim() === "" ? NaN : Number(v);
+  const isPct = (v) => v >= 0 && v <= 200;
+  const yenPerMin = num(f.yenPerMin), cutPct = num(f.cutPct), finishPct = num(f.finishPct);
+  if (!(yenPerMin >= 1 && Number.isFinite(yenPerMin))) return { error: "分単価は1以上の数字で入力してください" };
+  if (!isPct(cutPct)) return { error: "裁断賃は0〜200%で入力してください" };
+  if (!isPct(finishPct)) return { error: "仕上げは0〜200%で入力してください" };
+  if (!Array.isArray(f.lotTiers) || f.lotTiers.length !== 4) return { error: "ロット割増は4段すべて入力してください" };
+  const lotTiers = f.lotTiers.map((t) => ({ maxQty: num(t && t.maxQty), pct: num(t && t.pct) }));
+  if (!lotTiers.every((t) => Number.isInteger(t.maxQty) && t.maxQty >= 1)) return { error: "ロット割増の枚数は1以上の整数で入力してください" };
+  if (!lotTiers.every((t) => isPct(t.pct))) return { error: "ロット割増の率は0〜200%で入力してください" };
+  if (!lotTiers.every((t, i) => i === 0 || t.maxQty > lotTiers[i - 1].maxQty)) return { error: "ロット割増の枚数は上の段から小さい順に入力してください" };
+  return { settings: { yenPerMin: yenPerMin, cutPct: cutPct, finishPct: finishPct, lotTiers: lotTiers } };
+}
+// サンプルの見積もりと、紐づく量産品番の見積もり時の値・実績を並べる。
+// ※参考表示のみ。集計・売上・MQ に使わない。
+// summaryById は品番IDごとの totalHours（作業記録の合計h）と completedQty（完成枚数）を持つもの。
+// 値が無い（未入力・実績なし）ところは null にする
+function quoteDiffRows(sample, parts, summaryById) {
+  if (!sample) return [];
+  const q = sample.massQuote || null;
+  const pos = (v) => Number(v) > 0 ? Number(v) : null;
+  return (parts || []).filter((p) => p.sampleId === sample.id && p.kind !== "sample").map((part) => {
+    const s = (summaryById && summaryById[part.id]) || {};
+    const hours = pos(s.totalHours), done = pos(s.completedQty);
+    return {
+      part: part,
+      estMin: { sample: q ? pos(q.sewMin) : null, mass: pos(part.estMinPerUnit), actual: hours && done ? hours * 60 / done : null },
+      unitPrice: { sample: q ? pos(q.unitPrice) : null, mass: pos(part.unitPrice) },
+      qty: { sample: q ? pos(q.lotQty) : null, mass: pos(part.qty) },
+    };
+  });
+}
+// サンプルの見積もり欄（文字列）が、保存済みの massQuote の入力と同じかどうか。
+// 同じなら保存時の値（係数・単価・日付）をそのまま残す。備考だけ直したときに単価が変わらないようにするため。
+// 数値は数値で、内容欄は前後の空白を除いて比べる（"30.0" と 30、"0" と空欄は同じ）
+function quoteInputUnchanged(mq, form) {
+  if (!mq) return false;
+  const a = quoteInputOf(form);
+  const num = (v) => Number(v) || 0;
+  return a.sewMin === num(mq.sewMin)
+    && a.secondaryYen === num(mq.secondaryYen)
+    && a.secondaryNote === (mq.secondaryNote || "").trim()
+    && a.lotQty === num(mq.lotQty);
+}
+// 見積もり欄が、見積もりを持たないサンプルを開いたときの初期値のまま（縫製時間は massEstMin、他は空欄）かどうか
+function quoteUntouched(part, form) {
+  const f = form || {};
+  return (f.sewMin || "") === String((part && part.massEstMin) || "") && !f.secondaryYen && !f.secondaryNote && !f.lotQty;
+}
+// 係数の表示用の文字列
+function quoteCoefText(s) {
+  return s.yenPerMin + "円/分・裁断" + s.cutPct + "%・仕上げ" + s.finishPct + "%";
+}
+function quoteTiersText(s) {
+  return (s.lotTiers || []).map((t) => t.maxQty + "枚以下" + t.pct + "%").join("・");
 }
 function pushPending(body) { const l = loadPending(); l.push({ body: body, ts: Date.now() }); storePending(l); try { window.dispatchEvent(new CustomEvent("iquta-pending")); } catch (e) {} }
 async function gasPostRaw(body) {
@@ -1077,6 +1220,40 @@ function App() {
     gasFn().catch((e) => { console.error(e); setSaveError(true); }).finally(() => setSaving(false));
   }
 
+  // ── サンプルと量産品番のつながり（量産品番側に sampleId を持つ）──
+  // 量産品番にサンプルをつなぐ。sampleId が null なら外す
+  function linkPartToSample(partId, sampleId) {
+    const part = data.parts.find((p) => p.id === partId);
+    if (!part || part.kind === "sample") return;
+    const updatedPart = Object.assign({}, part, { sampleId: sampleId || null });
+    applyLocal({ parts: data.parts.map((p) => p.id === partId ? updatedPart : p) }, () => gasUpdatePart(updatedPart));
+  }
+  function unlinkPart(partId) { linkPartToSample(partId, null); }
+
+  // サンプルの見積もりを引き継いで量産品番の登録フォームを開く（見積もりが無ければ品番・品名・ブランドだけ）
+  function openAddPartFromSample(sample) {
+    const q = sample.massQuote || null;
+    const str = (v) => v > 0 ? String(v) : "";
+    const form = Object.assign({}, INIT_UI.addPartForm, {
+      workMonth: today().slice(0, 7), plan: emptyPlan(),
+      partNo: sample.partNo || "", partName: sample.partName || "", brandId: sample.brandId || "",
+      estMinPerUnit: q ? str(q.sewMin) : "", unitPrice: q ? str(q.unitPrice) : "", qty: q ? str(q.lotQty) : "",
+      sampleId: sample.id,
+    });
+    set({ addPartForm: form, screen: "add_part", prevScreen: "sample_list" });
+  }
+
+  // 見積もり係数を保存する（mqSettings.quote に入れ子。GASは mqSettings を丸ごと保存する）
+  // 返り値は parseQuoteSettings の結果（error があれば何も保存していない）
+  function saveQuoteSettings(form) {
+    const parsed = parseQuoteSettings(form);
+    if (parsed.error) return parsed;
+    const nms = Object.assign({}, data.mqSettings, { quote: parsed.settings });
+    const nd = Object.assign({}, data, { mqSettings: nms });
+    applyLocal({ mqSettings: nms }, () => gasSave(nd));
+    return parsed;
+  }
+
   // スケジュール編集画面を開く。back は戻り先の画面（"gantt" | "part_detail" | "edit_part"）
   function openSchedEdit(part, back) {
     const cal = effectiveCalendar(data);
@@ -1175,11 +1352,12 @@ function App() {
       brandId: f.brandId || null,
       workMonth: f.workMonth || null,
       plan: normPlan(f.plan),
+      sampleId: f.sampleId || null, // 元になったサンプル（量産 → サンプルの向き）
       createdAt: today(), closedAt: null,
     };
     const nd = Object.assign({}, data, { parts: data.parts.concat([np]) });
     setData(nd);
-    set({ addPartForm: { partNo: "", partName: "", unitPrice: "", pleatsPrice: "", qty: "", estMinPerUnit: "", deadline: "", status: "未着手", note: "", assignee: "未割当", assigneeType: "team", vendorId: "", sellPrice: "", vendorPrice: "", brandId: "", workMonth: today().slice(0, 7), plan: emptyPlan() }, screen: "master" });
+    set({ addPartForm: { partNo: "", partName: "", unitPrice: "", pleatsPrice: "", qty: "", estMinPerUnit: "", deadline: "", status: "未着手", note: "", assignee: "未割当", assigneeType: "team", vendorId: "", sellPrice: "", vendorPrice: "", brandId: "", workMonth: today().slice(0, 7), plan: emptyPlan(), sampleId: null }, screen: "master" });
     setSaving(true); setSaveError(false);
     gasAddPart(np).catch((e) => { console.error(e); setSaveError(true); }).finally(() => setSaving(false));
   }
@@ -1966,21 +2144,51 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
   }
 
   function openSampleNew() {
-    set({ sampleForm: { id: null, partNo: "", partName: "", brandId: "", qty: "", samplePrice: "", actualHours: "", massEstMin: "", assignee: "サンプルチーム", tantousha: "", note: "", workMonth: today().slice(0, 7), deadline: "", closedAt: null }, screen: "sample_edit" });
+    set({ sampleForm: { id: null, partNo: "", partName: "", brandId: "", qty: "", samplePrice: "", actualHours: "", massEstMin: "", assignee: "サンプルチーム", tantousha: "", note: "", workMonth: today().slice(0, 7), deadline: "", closedAt: null, quote: { sewMin: "", secondaryYen: "", secondaryNote: "", lotQty: "", recalc: false } }, screen: "sample_edit" });
   }
 
   function openSampleEdit(part) {
-    set({ sampleForm: { id: part.id, partNo: part.partNo || "", partName: part.partName || "", brandId: part.brandId || "", qty: part.qty || "", samplePrice: part.unitPrice || "", actualHours: part.actualHours || "", massEstMin: part.massEstMin || "", assignee: part.assignee || "サンプルチーム", tantousha: part.tantousha || "", note: part.note || "", workMonth: part.workMonth || today().slice(0, 7), deadline: part.deadline || "", closedAt: part.closedAt || null }, screen: "sample_edit" });
+    // 量産見積もり欄は保存済みの massQuote から復元する。未保存なら縫製時間に massEstMin を入れておく
+    const q = part.massQuote;
+    const str = (v) => v ? String(v) : "";
+    const quote = q
+      ? { sewMin: str(q.sewMin), secondaryYen: str(q.secondaryYen), secondaryNote: q.secondaryNote || "", lotQty: str(q.lotQty), recalc: false }
+      : { sewMin: str(part.massEstMin), secondaryYen: "", secondaryNote: "", lotQty: "", recalc: false };
+    set({ sampleForm: { id: part.id, partNo: part.partNo || "", partName: part.partName || "", brandId: part.brandId || "", qty: part.qty || "", samplePrice: part.unitPrice || "", actualHours: part.actualHours || "", massEstMin: part.massEstMin || "", assignee: part.assignee || "サンプルチーム", tantousha: part.tantousha || "", note: part.note || "", workMonth: part.workMonth || today().slice(0, 7), deadline: part.deadline || "", closedAt: part.closedAt || null, quote: quote }, screen: "sample_edit" });
   }
 
   function saveSample() {
     const f = ui.sampleForm;
     if (!f.partNo) return;
+    // 量産見積もりは「保存した時点の値」（入力・係数・結果・担当者名・日付）を持つ。縫製時間が無ければ持たない
+    const qf = f.quote || {};
+    const input = quoteInputOf(qf);
+    const sewMin = input.sewMin;
+    const settings = quoteSettingsOf(data);
+    const calc = calcMassQuote(input, settings);
+    const part = f.id ? data.parts.find((p) => p.id === f.id) : null;
+    const prev = part ? part.massQuote : null;
+    const tantousha = (f.tantousha || "").trim();
+    let massQuote;
+    if (prev && !qf.recalc && quoteInputUnchanged(prev, qf)) {
+      // 入力が同じで計算し直しの指定も無ければ、単価・係数・日付は保存時のまま（係数を変えた後に備考だけ直しても単価が変わらない）。
+      // 担当者名だけは今の値を写す（§7-14）
+      massQuote = Object.assign({}, prev, { tantousha: tantousha });
+    } else if (!prev && !qf.recalc && quoteUntouched(part, qf)) {
+      // 見積もりの無い旧サンプルで欄に触っていないときは作らない。備考を直しただけで、今の係数の単価が記録されないようにする
+      massQuote = null;
+    } else {
+      // 見積もりが無い・入力が変わった・計算し直しの指定があるときは、今の係数・担当者名・今日の日付で作る
+      massQuote = calc ? Object.assign({}, input, {
+        settings: settings, sew: calc.sew, lotUp: calc.lotUp, cut: calc.cut, finish: calc.finish, unitPrice: calc.unitPrice,
+        tantousha: tantousha, at: today(),
+      }) : null;
+    }
     if (f.id) {
       const updated = Object.assign({}, data.parts.find((p) => p.id === f.id), {
         partNo: f.partNo.trim(), partName: f.partName.trim(), brandId: f.brandId || null,
         qty: parseFloat(f.qty) || 0, unitPrice: parseFloat(f.samplePrice) || 0,
-        actualHours: parseFloat(f.actualHours) || 0, massEstMin: parseFloat(f.massEstMin) || 0,
+        actualHours: parseFloat(f.actualHours) || 0, massEstMin: sewMin, massQuote: massQuote, // massEstMin は縫製時間と同じ値にそろえる
         assignee: f.assignee || "サンプルチーム", tantousha: (f.tantousha || "").trim(), note: f.note.trim(),
         workMonth: f.workMonth || null, deadline: f.deadline || null,
       });
@@ -1993,7 +2201,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
       const np = {
         id: genId(), kind: "sample", partNo: f.partNo.trim(), partName: f.partName.trim(),
         brandId: f.brandId || null, qty: parseFloat(f.qty) || 0, unitPrice: parseFloat(f.samplePrice) || 0,
-        actualHours: parseFloat(f.actualHours) || 0, massEstMin: parseFloat(f.massEstMin) || 0,
+        actualHours: parseFloat(f.actualHours) || 0, massEstMin: sewMin, massQuote: massQuote, // massEstMin は縫製時間と同じ値にそろえる
         estMinPerUnit: 0, assignee: f.assignee || "サンプルチーム", assigneeType: "team", tantousha: (f.tantousha || "").trim(),
         note: f.note.trim(), workMonth: f.workMonth || null, deadline: f.deadline || null,
         status: "未着手", sellPrice: 0, vendorPrice: 0, createdAt: today(), closedAt: null,
@@ -2004,6 +2212,30 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
       setSaving(true); setSaveError(false);
       gasAddPart(np).catch((e) => { console.error(e); setSaveError(true); }).finally(() => setSaving(false));
     }
+  }
+
+  // 量産見積もりの内訳と1枚単価（編集中の計算結果と、保存済みの見積もりの両方で使う）
+  function quoteBreakdownEl(v) {
+    const yen = (n) => Math.round(n || 0).toLocaleString() + "円";
+    const line = (label, n) => React.createElement("div", { style: Object.assign({}, st.previewRow, { gap: 8 }) },
+      React.createElement("span", { style: { minWidth: 0, overflowWrap: "anywhere" } }, label),
+      React.createElement("span", { style: { color: "var(--ink)", whiteSpace: "nowrap" } }, yen(n)));
+    return React.createElement("div", null,
+      line("縫製", v.sew),
+      line("ロット割増（" + v.lotPct + "%）", v.lotUp),
+      line("裁断", v.cut),
+      line("仕上げ", v.finish),
+      line("2次加工" + (v.secondaryNote ? "（" + v.secondaryNote + "）" : ""), v.secondary),
+      React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline", borderTop: "1px solid var(--line)", paddingTop: 8, marginTop: 6 } },
+        React.createElement("span", { style: { fontSize: 13, fontWeight: 700 } }, "1枚単価"),
+        React.createElement("b", { style: { fontSize: 24, color: "var(--iquta)" } }, yen(v.unitPrice))
+      ),
+      v.noLot && React.createElement("div", { style: { fontSize: 11, color: "var(--soft)", textAlign: "right" } }, "枚数未入力のため割増なし")
+    );
+  }
+  // 保存済みの massQuote を内訳表示の形にする
+  function savedQuoteView(q) {
+    return { sew: q.sew, lotPct: lotUpPct(q.lotQty, q.settings.lotTiers), lotUp: q.lotUp, cut: q.cut, finish: q.finish, secondary: q.secondaryYen, secondaryNote: q.secondaryNote, unitPrice: q.unitPrice, noLot: !(q.lotQty > 0) };
   }
 
   function toggleSampleDone(part) {
@@ -2140,7 +2372,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     return React.createElement(Shell, null,
       React.createElement(Header, { title: "品番マスター", back: () => set({ screen: "home" }) }),
       React.createElement(Body, null,
-        React.createElement("button", { style: st.dashedBtn, onClick: () => set({ screen: "add_part" }) }, "＋ 新しい品番を登録する"),
+        React.createElement("button", { style: st.dashedBtn, onClick: () => set(ui.addPartForm.sampleId ? { screen: "add_part", addPartForm: Object.assign({}, INIT_UI.addPartForm, { plan: emptyPlan() }) } : { screen: "add_part" }) }, "＋ 新しい品番を登録する"),
         unassigned.length > 0 && React.createElement("div", { style: { background: "#fdf6f6", border: "1px solid #f0dbdb", borderRadius: 10, padding: "10px 14px", marginBottom: 16, fontSize: 13, color: "var(--aka)", fontWeight: 600 } }, "担当未割当の品番が " + unassigned.length + " 件あります"),
         React.createElement("div", { style: st.filterRow }, filters.map((f) => React.createElement("button", { key: f, style: Object.assign({}, st.filterBtn, ui.masterFilter === f ? st.filterBtnActive : {}), onClick: () => set({ masterFilter: f }) }, f === "all" ? "全体" : f))),
         React.createElement("div", { style: { fontSize: 12, color: "#aaa", marginBottom: 12 } }, filteredMaster.length + "件"),
@@ -2182,9 +2414,17 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     const profit = (isOut && f.sellPrice && f.vendorPrice && f.qty) ? (parseFloat(f.sellPrice) - parseFloat(f.vendorPrice)) * parseFloat(f.qty) : null;
     const ready = f.partNo;
     return React.createElement(Shell, null,
-      React.createElement(Header, { title: "品番を登録", back: () => set({ screen: "master" }) }),
+      React.createElement(Header, { title: "品番を登録", back: () => set({ screen: f.sampleId ? "sample_list" : "master" }) }),
       React.createElement(Body, null,
         React.createElement("div", { style: st.card },
+          // サンプルから作るときの帯
+          f.sampleId && (() => {
+            const sm = data.parts.find((p) => p.id === f.sampleId);
+            if (!sm) return null;
+            const q = sm.massQuote;
+            return React.createElement("div", { style: { background: "var(--iquta-bg)", color: "var(--iquta)", borderRadius: 8, padding: "10px 12px", marginBottom: 14, fontSize: 13, fontWeight: 600, lineHeight: 1.6 } },
+              "サンプル " + sm.partNo + (sm.partName ? " " + sm.partName : "") + " から作成" + (q ? "（見積もり " + q.unitPrice.toLocaleString() + "円/着・" + q.sewMin + "分/着）" : ""));
+          })(),
           React.createElement(FormRow, { label: "品番 ＊" }, React.createElement("input", { style: st.input, placeholder: "例: A-2024-001", value: f.partNo, onChange: (e) => setAP({ partNo: e.target.value }) })),
           React.createElement(FormRow, { label: "品名" }, React.createElement("input", { style: st.input, placeholder: "例: プリーツスカート", value: f.partName, onChange: (e) => setAP({ partName: e.target.value }) })),
           React.createElement(FormRow, { label: "ブランド（客先名）" },
@@ -2338,7 +2578,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
             React.createElement(AssigneeBadge, { part: p, vendors: data.vendors }),
             p.status && React.createElement(StatusBadge, { status: p.status })
           ),
-          React.createElement("button", { style: st.editBtn, onClick: () => startEdit(p) }, "✏️ 編集")
+          React.createElement("button", { style: st.editBtn, onClick: () => p.kind === "sample" ? openSampleEdit(p) : startEdit(p) }, "✏️ 編集")
         ),
         p.partName && React.createElement("div", { style: { fontSize: 15, color: "#555", marginBottom: 4 } }, p.partName),
         p.brandName && React.createElement("div", { style: { fontSize: 13, color: "#888", fontWeight: 600, marginBottom: 12 } }, "🏷 " + p.brandName),
@@ -2358,7 +2598,16 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
             p.deadline && React.createElement("div", null, React.createElement("div", { style: st.cellLabel }, "納期"), React.createElement("div", { style: { fontWeight: 700, color: p.closedAt ? "#aaa" : (p.remainDays <= 3 ? "#c00" : "#c25000") } }, fmt(p.deadline))),
             React.createElement("div", null, React.createElement("div", { style: st.cellLabel }, "完了日"), React.createElement("div", { style: { fontWeight: 700, color: p.closedAt ? "var(--iquta-d)" : "var(--faint)" } }, p.closedAt ? fmt(p.closedAt) : ((p.status || "未着手") === "未着手" ? "裁断前" : "進行中")))
           ),
-          p.deadline && !p.closedAt && React.createElement("div", { style: { marginTop: 8, fontSize: 12, color: p.remainDays <= 3 ? "#c00" : "#888" } }, "納期まであと ", React.createElement("b", null, p.remainDays), " 日")
+          p.deadline && !p.closedAt && React.createElement("div", { style: { marginTop: 8, fontSize: 12, color: p.remainDays <= 3 ? "#c00" : "#888" } }, "納期まであと ", React.createElement("b", null, p.remainDays), " 日"),
+          // 元になったサンプルへのリンク
+          (() => {
+            const sm = p.sampleId && data.parts.find((x) => x.id === p.sampleId);
+            if (!sm) return null;
+            return React.createElement("button", {
+              style: { display: "block", width: "100%", minHeight: 44, marginTop: 8, textAlign: "left", background: "#fff", border: "1px solid var(--line)", borderRadius: 8, padding: "8px 12px", fontSize: 13, fontWeight: 600, color: "var(--iquta)", cursor: "pointer" },
+              onClick: () => set({ sampleDetailId: sm.id, screen: "sample_detail" })
+            }, "元サンプル：" + sm.partNo + (sm.partName ? " " + sm.partName : "") + " ›");
+          })()
         ),
         // 予定と進捗の1行。押すとスケジュール編集へ（サンプル・外注はスケジュール対象外）
         !isOut && p.kind !== "sample" && (() => {
@@ -4559,7 +4808,107 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     );
   }
 
-  if (ui.screen === "sample_list") {
+  // ── サンプル詳細: 見積もりの固定値と、紐づく量産品番とのズレ ──
+  // 対象が見つからないときは下のサンプル一覧を表示する
+  if (ui.screen === "sample_detail" && sampleSummary.some((p) => p.id === ui.sampleDetailId)) {
+    const sp = sampleSummary.find((p) => p.id === ui.sampleDetailId);
+    const q = sp.massQuote;
+    const summaryById = {};
+    allSummary.forEach((p) => { summaryById[p.id] = p; });
+    const rows = quoteDiffRows(sp, data.parts, summaryById);
+    const bigBtnStyle = Object.assign({}, st.primaryBtn, { minHeight: 52 });
+    const info = (label, value) => React.createElement("div", { style: { minWidth: 0 } },
+      React.createElement("div", { style: st.cellLabel }, label),
+      React.createElement("div", { style: { fontSize: 14, fontWeight: 700, overflowWrap: "anywhere" } }, value));
+    const heading = (t) => React.createElement("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 10 } }, t);
+    const num = (v, unit) => v === null ? "—" : (Math.round(v * 10) / 10).toLocaleString() + unit;
+    // 量産側の値と、サンプル時の見積もりとの差（量産 − サンプル）。増は赤、減は緑
+    const cellWithDiff = (base, v, unit) => {
+      if (v === null) return "—";
+      if (base === null || !(base > 0)) return num(v, unit);
+      const d = Math.round((v - base) * 10) / 10;
+      const sign = d > 0 ? "＋" : d < 0 ? "−" : "±";
+      const pct = Math.abs(Math.round((v - base) / base * 1000) / 10);
+      return React.createElement("div", null,
+        num(v, unit),
+        React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: d > 0 ? "var(--aka)" : d < 0 ? "#2a7a2a" : "var(--soft)" } }, React.createElement("span", { style: { display: "inline-block" } }, sign + Math.abs(d).toLocaleString() + unit), React.createElement("span", { style: { display: "inline-block" } }, "（" + sign + pct + "%）")));
+    };
+    const td = { padding: "6px 3px", borderBottom: "1px solid var(--line-soft)", textAlign: "right", verticalAlign: "top", fontSize: 13 };
+    const th = Object.assign({}, td, { fontSize: 11, color: "var(--soft)", fontWeight: 600 });
+    const head = Object.assign({}, td, { textAlign: "left", fontSize: 12, color: "var(--soft)" });
+    const tr = (label, a, b, c) => React.createElement("tr", null,
+      React.createElement("td", { style: head }, label),
+      React.createElement("td", { style: td }, a),
+      React.createElement("td", { style: td }, b),
+      React.createElement("td", { style: td }, c));
+
+    return React.createElement(Shell, null,
+      React.createElement(Header, { title: "サンプル詳細", back: () => set({ screen: "sample_list" }) }),
+      React.createElement(Body, null,
+        React.createElement("div", { style: st.card },
+          React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8, marginBottom: 12 } },
+            React.createElement("div", { style: { minWidth: 0 } },
+              React.createElement("div", { style: st.partNoText }, sp.partNo),
+              sp.partName && React.createElement("div", { style: { fontSize: 14, color: "var(--soft)" } }, sp.partName)
+            ),
+            React.createElement("button", { style: Object.assign({}, st.editBtn, { minHeight: 44, flex: "none" }), onClick: () => openSampleEdit(sp) }, "✏️ 編集")
+          ),
+          React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 } },
+            info("ブランド", sp.brandName || "—"),
+            info("担当者", sp.tantousha || "—"),
+            info("作成日", sp.createdAt ? sp.createdAt.replace(/-/g, "/") : "未設定"),
+            info("サンプル代", "¥" + Math.round((sp.unitPrice || 0) * (sp.qty || 0)).toLocaleString())
+          )
+        ),
+        React.createElement("div", { style: st.card },
+          heading("量産見積もり"),
+          q ? React.createElement("div", null,
+            React.createElement("div", { style: { fontSize: 12, color: "var(--soft)", marginBottom: 8 } }, "縫製 " + q.sewMin + "分/着・想定 " + (q.lotQty ? q.lotQty.toLocaleString() + "枚" : "未入力")),
+            quoteBreakdownEl(savedQuoteView(q)),
+            React.createElement("div", { style: { fontSize: 11, color: "var(--soft)", marginTop: 10, lineHeight: 1.7 } },
+              "係数：" + quoteCoefText(q.settings),
+              React.createElement("br"),
+              "担当者 " + (q.tantousha || "—") + "　保存日 " + (q.at ? q.at.replace(/-/g, "/") : "—"))
+          ) : React.createElement("div", null,
+            React.createElement("div", { style: st.empty }, "見積もりはまだありません"),
+            React.createElement("button", { style: bigBtnStyle, onClick: () => openSampleEdit(sp) }, "見積もりを入れる")
+          )
+        ),
+        React.createElement("div", { style: st.card },
+          heading("量産とのズレ"),
+          rows.length === 0 ? React.createElement("div", null,
+            React.createElement("div", { style: st.empty }, "量産品番はまだありません"),
+            React.createElement("button", { style: bigBtnStyle, onClick: () => openAddPartFromSample(sp) }, q ? "この見積もりで量産品番を作る" : "量産品番を作る")
+          ) : React.createElement("div", null,
+            rows.map((r) => React.createElement("div", { key: r.part.id, style: { marginBottom: 14 } },
+              React.createElement("button", {
+                style: { display: "block", width: "100%", minHeight: 44, textAlign: "left", background: "#fff", border: "1px solid var(--line)", borderRadius: 8, padding: "8px 12px", fontSize: 13, fontWeight: 700, color: "var(--iquta)", cursor: "pointer", marginBottom: 4 },
+                onClick: () => set({ activePartId: r.part.id, screen: "part_detail", prevScreen: "sample_detail" })
+              }, r.part.partNo + (r.part.partName ? " " + r.part.partName : "") + " ›"),
+              React.createElement("div", { style: { overflowX: "auto" } },
+                React.createElement("table", { style: { width: "100%", minWidth: 300, borderCollapse: "collapse" } },
+                  React.createElement("thead", null, React.createElement("tr", null,
+                    React.createElement("th", { style: Object.assign({}, th, { textAlign: "left" }) }, "項目"),
+                    React.createElement("th", { style: th }, "サンプル時の見積もり"),
+                    React.createElement("th", { style: th }, "量産の見積もり時"),
+                    React.createElement("th", { style: th }, "量産の実績"))),
+                  React.createElement("tbody", null,
+                    tr("縫製時間（分/着）", num(r.estMin.sample, "分"), cellWithDiff(r.estMin.sample, r.estMin.mass, "分"), cellWithDiff(r.estMin.sample, r.estMin.actual, "分")),
+                    tr("1枚単価", num(r.unitPrice.sample, "円"), cellWithDiff(r.unitPrice.sample, r.unitPrice.mass, "円"), "—"),
+                    tr("枚数", num(r.qty.sample, "枚"), num(r.qty.mass, "枚"), "完成 " + ((summaryById[r.part.id] || {}).completedQty || 0).toLocaleString())
+                  )
+                )
+              )
+            )),
+            React.createElement("div", { style: { fontSize: 11, color: "var(--soft)" } }, "実績 ＝ 作業記録の合計時間 ÷ 完成枚数。参考値です")
+          )
+        )
+      ),
+      React.createElement(SI)
+    );
+  }
+
+  if (ui.screen === "sample_list" || ui.screen === "sample_detail") {
     const samples = sampleSummary.slice().sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
     const active = samples.filter((p) => !p.closedAt);
     const done = samples.filter((p) => p.closedAt);
@@ -4571,15 +4920,21 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     const smOpenMap = ui.smOpen || (doneKeys.length ? { [doneKeys[0]]: true } : {});
 
     const renderSample = (p) => React.createElement("div", { key: p.id, style: Object.assign({}, st.card, { padding: "14px 16px", marginBottom: 10, opacity: p.closedAt ? 0.8 : 1 }) },
-      React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 8 } },
-        React.createElement("div", null,
-          React.createElement("div", { style: { fontSize: 15, fontWeight: 700 } }, p.partNo + (p.partName ? " " + p.partName : "")),
+      React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8, marginBottom: 8, cursor: "pointer", minHeight: 44 }, role: "button", tabIndex: 0, "aria-label": p.partNo + " の詳細", onClick: () => set({ sampleDetailId: p.id, screen: "sample_detail" }), onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); set({ sampleDetailId: p.id, screen: "sample_detail" }); } } },
+        React.createElement("div", { style: { minWidth: 0 } },
+          React.createElement("div", { style: { fontSize: 15, fontWeight: 700 } }, p.partNo + (p.partName ? " " + p.partName : "") + " ›"),
           p.brandName && React.createElement("div", { style: { fontSize: 11, color: "#888", marginTop: 2 } }, "🏷 " + p.brandName),
           React.createElement("div", { style: { fontSize: 11, color: "#888", marginTop: 2 } }, "📅 作成日 " + (p.createdAt ? p.createdAt.replace(/-/g, "/") : "未設定"))
         ),
-        p.closedAt
-          ? React.createElement("span", { style: { background: "#e8f5e8", color: "#2a7a2a", fontSize: 11, padding: "2px 8px", borderRadius: 20, fontWeight: 700 } }, "完了")
-          : React.createElement("span", { style: { background: "#fff3e0", color: "#c25000", fontSize: 11, padding: "2px 8px", borderRadius: 20, fontWeight: 700 } }, "作成中")
+        React.createElement("div", { style: { display: "flex", gap: 6, flex: "none" } },
+          (() => {
+            const n = partSummary.filter((x) => x.sampleId === p.id).length;
+            return n > 0 && React.createElement("span", { style: { background: "var(--iquta-bg)", color: "var(--iquta)", fontSize: 11, padding: "2px 8px", borderRadius: 20, fontWeight: 700, whiteSpace: "nowrap" } }, "量産 " + n + "件");
+          })(),
+          p.closedAt
+            ? React.createElement("span", { style: { background: "#e8f5e8", color: "#2a7a2a", fontSize: 11, padding: "2px 8px", borderRadius: 20, fontWeight: 700, whiteSpace: "nowrap" } }, "完了")
+            : React.createElement("span", { style: { background: "#fff3e0", color: "#c25000", fontSize: 11, padding: "2px 8px", borderRadius: 20, fontWeight: 700, whiteSpace: "nowrap" } }, "作成中")
+        )
       ),
       React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 10 } },
         React.createElement("div", { style: { background: "#f5f4f0", borderRadius: 8, padding: "8px", textAlign: "center" } },
@@ -4595,8 +4950,11 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
           React.createElement("div", { style: { fontSize: 14, fontWeight: 700, color: "#14555a" } }, "¥" + Math.round((p.unitPrice || 0) * (p.qty || 0)).toLocaleString())
         )
       ),
+      p.massQuote && React.createElement("div", { style: { fontSize: 13, color: "var(--ink)", marginBottom: 8 } },
+        "量産見積もり ", React.createElement("b", null, p.massQuote.unitPrice.toLocaleString() + "円/着"), p.massQuote.lotQty ? "（" + p.massQuote.lotQty.toLocaleString() + "枚想定）" : "（枚数未定）"
+      ),
       (p.massEstMin > 0) && React.createElement("div", { style: { fontSize: 12, color: "#555", background: "#eef4ff", borderRadius: 8, padding: "8px 10px", marginBottom: 10 } },
-        "📋 量産時の見積もり時間: ", React.createElement("b", null, p.massEstMin + "分/着"), "（このサンプルから算出）"
+        "📋 量産見積もり時間 ", React.createElement("b", null, p.massEstMin + "分/着")
       ),
       React.createElement("div", { style: { display: "flex", gap: 8 } },
         React.createElement("button", { style: Object.assign({}, st.ghostBtn, { flex: 1 }), onClick: () => openSampleEdit(p) }, "✏️ 編集"),
@@ -4644,6 +5002,29 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     const f = ui.sampleForm;
     const setSampleF = (patch) => set({ sampleForm: Object.assign({}, f, patch) });
     const actualPerUnit = (parseFloat(f.qty) > 0 && parseFloat(f.actualHours) > 0) ? (parseFloat(f.actualHours) * 60 / parseFloat(f.qty)) : 0;
+    // 量産見積もり: 入力中の値を今の係数でその場で計算する
+    const qf = f.quote || { sewMin: "", secondaryYen: "", secondaryNote: "", lotQty: "", recalc: false };
+    const setQuote = (patch) => setSampleF({ quote: Object.assign({}, qf, patch) });
+    const settings = quoteSettingsOf(data);
+    const qInput = quoteInputOf(qf);
+    const calc = calcMassQuote(qInput, settings);
+    const table = lotPriceTable(qInput, settings);
+    const saved = f.id ? sampleSummary.find((p) => p.id === f.id) : null; // 保存済みのサンプル
+    const mq = saved && saved.massQuote;
+    const oldCoef = mq && (quoteCoefText(mq.settings) !== quoteCoefText(settings) || quoteTiersText(mq.settings) !== quoteTiersText(settings));
+    const linked = saved ? partSummary.filter((p) => p.sampleId === saved.id) : [];
+    // 保存するときに保存時の値を残すか（残すなら画面にも保存時の単価を出す）
+    const keepSaved = !!mq && !qf.recalc && quoteInputUnchanged(mq, qf);
+    // 見積もりの無い旧サンプルで欄に触っていない（保存しても見積もりを作らない）
+    const untouched = !mq && !qf.recalc && quoteUntouched(saved, qf);
+    const tooShort = qInput.sewMin > 0 && qInput.sewMin < 1;
+    const sewHint = tooShort ? "縫製時間は1分以上で入れてください" : "縫製時間を入れると単価が出ます";
+    // 削除したサンプルに紐づいたままの品番も候補に戻す
+    const linkable = partSummary.filter((p) => !p.sampleId || !sampleSummary.some((s) => s.id === p.sampleId));
+    const boxStyle = Object.assign({}, st.card, { padding: "14px 12px", marginBottom: 14, border: "1px solid var(--line)" });
+    const boxTitle = { fontSize: 14, fontWeight: 700, marginBottom: 10 };
+    const note = { fontSize: 11, color: "var(--soft)", marginTop: 4, lineHeight: 1.6 };
+    const quoteNum = (key, label, placeholder) => React.createElement("input", { style: Object.assign({}, st.input, { minHeight: 44 }), type: "number", inputMode: "decimal", min: "0", placeholder: placeholder, "aria-label": label, value: qf[key], onChange: (e) => setQuote({ [key]: e.target.value }) });
     return React.createElement(Shell, null,
       React.createElement(Header, { title: f.id ? "サンプルを編集" : "サンプルを登録", back: () => set({ screen: "sample_list", sampleForm: null }) }),
       React.createElement(Body, null,
@@ -4663,10 +5044,6 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
           React.createElement(FormRow, { label: "枚数" }, React.createElement("input", { style: st.input, type: "number", min: "0", placeholder: "例: 2", value: f.qty, onChange: (e) => setSampleF({ qty: e.target.value }) })),
           React.createElement(FormRow, { label: "サンプル代（円・1着あたり）" }, React.createElement("input", { style: st.input, type: "number", min: "0", placeholder: "例: 8000", value: f.samplePrice, onChange: (e) => setSampleF({ samplePrice: e.target.value }) })),
           React.createElement(FormRow, { label: "実働時間（h・合計）" }, React.createElement("input", { style: st.input, type: "number", min: "0", step: "0.5", placeholder: "例: 6", value: f.actualHours, onChange: (e) => setSampleF({ actualHours: e.target.value }) })),
-          React.createElement(FormRow, { label: "量産時の見積もり時間（分/着）" },
-            React.createElement("input", { style: st.input, type: "number", min: "0", placeholder: "例: 45", value: f.massEstMin, onChange: (e) => setSampleF({ massEstMin: e.target.value }) }),
-            actualPerUnit > 0 && React.createElement("div", { style: { fontSize: 11, color: "#aaa", marginTop: 4 } }, "参考: このサンプルの実働は1着あたり約" + actualPerUnit.toFixed(0) + "分")
-          ),
           React.createElement(FormRow, { label: "担当（チーム / 外注先）" },
             React.createElement("select", { style: st.input, value: f.assignee, onChange: (e) => setSampleF({ assignee: e.target.value }) },
               React.createElement("optgroup", { label: "社内チーム" },
@@ -4684,6 +5061,74 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
                   React.createElement("option", { value: "" }, "選択しない"),
                   (data.members || []).map((m) => React.createElement("option", { key: m.id, value: m.name }, m.name))
                 )
+          ),
+          React.createElement("div", { style: boxStyle },
+            React.createElement("div", { style: boxTitle }, "量産見積もり"),
+            React.createElement(FormRow, { label: "縫製時間（分/着）" },
+              quoteNum("sewMin", "縫製時間（分/着）", "例: 45"),
+              actualPerUnit > 0 && React.createElement("div", { style: note }, "参考: このサンプルの実働は1着あたり約" + actualPerUnit.toFixed(0) + "分"),
+              (!(qInput.sewMin > 0) || tooShort) && React.createElement("div", { style: note }, tooShort ? sewHint : sewHint + "（空のままだと見積もりは保存されません）")
+            ),
+            React.createElement(FormRow, { label: "2次加工（円/着）" }, quoteNum("secondaryYen", "2次加工（円/着）", "例: 200")),
+            React.createElement(FormRow, { label: "2次加工の内容" }, React.createElement("input", { style: Object.assign({}, st.input, { minHeight: 44 }), placeholder: "プリーツ、刺しゅう など", "aria-label": "2次加工の内容", value: qf.secondaryNote, onChange: (e) => setQuote({ secondaryNote: e.target.value }) })),
+            React.createElement(FormRow, { label: "想定枚数" }, quoteNum("lotQty", "想定枚数", "例: 50")),
+            keepSaved
+              ? quoteBreakdownEl(savedQuoteView(mq))
+              : calc
+                ? quoteBreakdownEl(Object.assign({}, calc, { secondaryNote: qf.secondaryNote }))
+                : React.createElement("div", { style: st.empty }, sewHint),
+            keepSaved && calc && calc.unitPrice !== mq.unitPrice && React.createElement("div", { style: Object.assign({}, note, { textAlign: "right" }) }, "今の係数なら " + calc.unitPrice.toLocaleString() + "円"),
+            !mq && calc && (untouched
+              ? React.createElement("div", { style: { marginTop: 8 } },
+                  React.createElement("div", { style: note }, "見積もりとして保存するには、枚数を入れるか『この内容で見積もりを保存する』を押してください"),
+                  React.createElement("button", { style: Object.assign({}, st.ghostBtn, { minHeight: 44, width: "100%", marginTop: 6 }), onClick: () => setQuote({ recalc: true }) }, "この内容で見積もりを保存する"))
+              : React.createElement("div", { style: note }, "保存すると、この内容で見積もりが保存されます")),
+            React.createElement("div", { style: Object.assign({}, note, { textAlign: "right", marginTop: 12 }) }, (keepSaved && oldCoef ? "今の係数：" : "係数：") + quoteCoefText(settings)),
+            table.length > 0 && React.createElement("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: 13 } },
+              React.createElement("thead", null, React.createElement("tr", null,
+                React.createElement("th", { style: { textAlign: "left", fontSize: 11, color: "var(--soft)", borderBottom: "1px solid var(--line)", padding: "4px 0" } }, "区分"),
+                React.createElement("th", { style: { textAlign: "right", fontSize: 11, color: "var(--soft)", borderBottom: "1px solid var(--line)", padding: "4px 0" } }, "1枚単価"))),
+              React.createElement("tbody", null, table.map((r) => React.createElement("tr", { key: r.label },
+                React.createElement("td", { style: { padding: "5px 0", borderBottom: "1px solid var(--line-soft)" } }, r.label),
+                React.createElement("td", { style: { padding: "5px 0", borderBottom: "1px solid var(--line-soft)", textAlign: "right", fontWeight: 700 } }, r.unitPrice.toLocaleString() + "円"))))
+            ),
+            // 保存済みの見積もりが今の係数と違うとき
+            oldCoef && React.createElement("div", { style: Object.assign({}, note, { marginTop: 8 }) },
+              "保存時の係数：" + quoteCoefText(mq.settings) + (quoteTiersText(mq.settings) !== quoteTiersText(settings) ? "・割増 " + quoteTiersText(mq.settings) : "") + "（" + (mq.at || "").replace(/-/g, "/") + " 保存・" + mq.unitPrice.toLocaleString() + "円/着）",
+              qf.recalc
+                ? React.createElement("div", null, "保存すると今の係数で計算し直します")
+                : keepSaved && React.createElement("div", null,
+                    React.createElement("div", null, "見積もりの入力を変えずに保存すると、保存時の単価のまま残ります"),
+                    React.createElement("button", { style: Object.assign({}, st.ghostBtn, { minHeight: 44, marginTop: 6 }), onClick: () => setQuote({ recalc: true }) }, "今の係数で計算し直す")))
+          ),
+          saved && React.createElement("div", { style: boxStyle },
+            React.createElement("div", { style: boxTitle }, "つながり"),
+            React.createElement("button", { style: Object.assign({}, st.primaryBtn, { minHeight: 52, marginTop: 0 }), onClick: () => openAddPartFromSample(saved) }, mq ? "この見積もりで量産品番を作る" : "量産品番を作る"),
+            React.createElement("div", { style: note }, "先に保存すると見積もりが引き継がれます"),
+            React.createElement("div", { style: { fontSize: 12, color: "var(--soft)", margin: "14px 0 6px" } }, "既存の量産品番をつなぐ"),
+            React.createElement("div", { style: { display: "flex", gap: 8 } },
+              React.createElement("select", { style: Object.assign({}, st.input, { minHeight: 44, flex: 1, width: "auto" }), "aria-label": "つなぐ量産品番", value: f.linkPick || "", onChange: (e) => setSampleF({ linkPick: e.target.value }) },
+                React.createElement("option", { value: "" }, "選んでください"),
+                linkable.map((p) => React.createElement("option", { key: p.id, value: p.id }, p.partNo + (p.partName ? "（" + p.partName + "）" : "")))
+              ),
+              React.createElement("button", {
+                style: Object.assign({}, st.inlineBtn, { minHeight: 44, flex: "none", opacity: f.linkPick ? 1 : 0.35 }), disabled: !f.linkPick,
+                onClick: () => { linkPartToSample(f.linkPick, saved.id); setSampleF({ linkPick: "" }); }
+              }, "つなぐ")
+            ),
+            linked.length > 0 && React.createElement("div", { style: { marginTop: 14 } },
+              React.createElement("div", { style: { fontSize: 12, color: "var(--soft)", marginBottom: 6 } }, "紐づく量産品番 " + linked.length + "件"),
+              linked.map((p) => React.createElement("div", { key: p.id, style: { display: "flex", gap: 8, alignItems: "stretch", marginBottom: 8 } },
+                React.createElement("button", {
+                  style: { flex: 1, minWidth: 0, minHeight: 44, textAlign: "left", background: "#fff", border: "1px solid var(--line)", borderRadius: 8, padding: "8px 10px", cursor: "pointer", color: "var(--ink)" },
+                  onClick: () => set({ activePartId: p.id, screen: "part_detail", prevScreen: "sample_edit" })
+                },
+                  React.createElement("div", { style: { fontSize: 13, fontWeight: 700, overflowWrap: "anywhere" } }, p.partNo + (p.partName ? " " + p.partName : "")),
+                  React.createElement("div", { style: { fontSize: 11, color: "var(--soft)" } }, "受注 " + (p.qty || 0).toLocaleString() + "枚・単価 " + (p.unitPrice || 0).toLocaleString() + "円・作成 " + (p.createdAt ? p.createdAt.replace(/-/g, "/") : "—"))
+                ),
+                React.createElement("button", { style: Object.assign({}, st.ghostBtn, { minHeight: 44, minWidth: 52, flex: "none" }), "aria-label": p.partNo + " を外す", onClick: () => unlinkPart(p.id) }, "外す")
+              ))
+            )
           ),
           React.createElement(FormRow, { label: "備考" }, React.createElement("input", { style: st.input, value: f.note, onChange: (e) => setSampleF({ note: e.target.value }) })),
           (parseFloat(f.samplePrice) > 0 && parseFloat(f.qty) > 0) && React.createElement("div", { style: { background: "#f0f8f0", borderRadius: 8, padding: "10px 14px", marginBottom: 12, display: "flex", justifyContent: "space-between" } },
@@ -4714,7 +5159,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
           React.createElement("div", { style: st.card },
             React.createElement("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 8 } }, "指示枚数が未入力です"),
             React.createElement("div", { style: { fontSize: 13, color: "#666", lineHeight: 1.6, marginBottom: 14 } }, "この品番の色・サイズ別の指示枚数を品番マスターに入力すると、ここに裁断チェック表（生地 × 色 × サイズ）が表示されます。"),
-            React.createElement("button", { style: st.primaryBtn, onClick: () => startEdit(part) }, "品番マスターで指示枚数を入力する")
+            React.createElement("button", { style: st.primaryBtn, onClick: () => part.kind === "sample" ? openSampleEdit(part) : startEdit(part) }, "品番マスターで指示枚数を入力する")
           )
         ),
         React.createElement(SI)
@@ -5935,7 +6380,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
       React.createElement(Header, {
         title: "MQ分析", back: () => set({ screen: "home" }),
         actions: [
-          { label: "MQ設定", onClick: () => set({ screen: "mq_settings", mqSettingsForm: null }) },
+          { label: "MQ設定", onClick: () => set({ screen: "mq_settings", mqSettingsForm: null, quoteForm: null, quoteSaved: false }) },
           { label: "ロック", onClick: () => { try { localStorage.removeItem(MQ_UNLOCK_KEY); } catch (e) {} set({ mqUnlockTick: Date.now() }); } },
         ],
       }),
@@ -5995,10 +6440,23 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
       applyLocal({ mqSettings: nms }, () => gasSave(nd));
       // 閲覧コードを変更した場合、保存した本人がロックアウトされないようlocalStorageも合わせて更新
       try { localStorage.setItem(MQ_UNLOCK_KEY, newCode); } catch (e) {}
-      set({ screen: "mq_analysis", mqSettingsForm: null, mqUnlockTick: Date.now() });
+      set({ screen: "mq_analysis", mqSettingsForm: null, mqUnlockTick: Date.now(), quoteSaved: false });
+    };
+    // 量産見積もりの係数。入力するまでは保存されている値を表示する
+    const cur = quoteSettingsOf(data);
+    const qForm = ui.quoteForm || {
+      yenPerMin: String(cur.yenPerMin), cutPct: String(cur.cutPct), finishPct: String(cur.finishPct),
+      lotTiers: cur.lotTiers.map((t) => ({ maxQty: String(t.maxQty), pct: String(t.pct) })),
+    };
+    const setQForm = (patch) => set({ quoteForm: Object.assign({}, qForm, { error: "" }, patch), quoteSaved: false });
+    const setTier = (i, patch) => setQForm({ lotTiers: qForm.lotTiers.map((t, j) => j === i ? Object.assign({}, t, patch) : t) });
+    const qInputEl = (label, value, onChange) => React.createElement("input", { style: Object.assign({}, st.input, { minHeight: 44 }), type: "number", inputMode: "decimal", min: "0", "aria-label": label, value: value, onChange: (e) => onChange(e.target.value) });
+    const saveQuote = () => {
+      const r = saveQuoteSettings(qForm);
+      set({ quoteForm: r.error ? Object.assign({}, qForm, { error: r.error }) : null, quoteSaved: !r.error });
     };
     return React.createElement(Shell, null,
-      React.createElement(Header, { title: "MQ設定", back: () => set({ screen: "mq_analysis", mqSettingsForm: null }) }),
+      React.createElement(Header, { title: "MQ設定", back: () => set({ screen: "mq_analysis", mqSettingsForm: null, quoteForm: null, quoteSaved: false }) }),
       React.createElement(Body, null,
         React.createElement("div", { style: st.card },
           React.createElement("div", { style: { fontSize: 12, color: "var(--soft)", marginBottom: 14, lineHeight: 1.6 } }, "チーム別の平均時給とMQ分析ページの閲覧コードを設定します。個人別の時給はここに追加しないでください（全データが各端末に配信されるため、個人情報は入れない設計です）。"),
@@ -6011,7 +6469,26 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
           React.createElement(FormRow, { label: "閲覧コード" },
             React.createElement("input", { style: st.input, type: "text", value: form.viewCode, onChange: (e) => setForm({ viewCode: e.target.value }) })
           ),
+          ui.quoteForm && React.createElement("div", { style: { color: "var(--aka)", fontSize: 13, fontWeight: 600, marginBottom: 8 } }, "見積もり係数は未保存です（下の『係数を保存する』で保存してください）"),
           React.createElement("button", { style: st.primaryBtn, onClick: saveMqSettings }, "保存する")
+        ),
+        React.createElement("div", { style: st.card },
+          React.createElement("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 12 } }, "量産見積もりの係数"),
+          React.createElement(FormRow, { label: "分単価（円/分）" }, qInputEl("分単価（円/分）", qForm.yenPerMin, (v) => setQForm({ yenPerMin: v }))),
+          React.createElement(FormRow, { label: "裁断賃（縫製料金の%）" }, qInputEl("裁断賃（%）", qForm.cutPct, (v) => setQForm({ cutPct: v }))),
+          React.createElement(FormRow, { label: "仕上げ（縫製料金の%）" }, qInputEl("仕上げ（%）", qForm.finishPct, (v) => setQForm({ finishPct: v }))),
+          React.createElement(FormRow, { label: "ロット割増（縫製料金に上乗せ）" },
+            qForm.lotTiers.map((t, i) => React.createElement("div", { key: i, style: { display: "flex", alignItems: "center", gap: 6, marginBottom: 8, fontSize: 13, color: "var(--soft)" } },
+              React.createElement("div", { style: { flex: 1, minWidth: 0 } }, qInputEl((i + 1) + "段目の枚数", t.maxQty, (v) => setTier(i, { maxQty: v }))),
+              React.createElement("span", { style: { flex: "none" } }, "枚以下"),
+              React.createElement("div", { style: { flex: 1, minWidth: 0 } }, qInputEl((i + 1) + "段目の割増（%）", t.pct, (v) => setTier(i, { pct: v }))),
+              React.createElement("span", { style: { flex: "none" } }, "%")
+            ))
+          ),
+          qForm.error && React.createElement("div", { style: { color: "var(--aka)", fontSize: 13, fontWeight: 600, marginBottom: 10 } }, qForm.error),
+          React.createElement("button", { style: Object.assign({}, st.primaryBtn, { minHeight: 48 }), onClick: saveQuote }, "係数を保存する"),
+          ui.quoteSaved && React.createElement("div", { role: "status", style: { fontSize: 13, fontWeight: 600, marginTop: 8 } }, "係数を保存しました"),
+          React.createElement("div", { style: { fontSize: 11, color: "var(--soft)", marginTop: 10, lineHeight: 1.6 } }, "この係数はこれから計算する見積もりに使います。保存済みの見積もりは変わりません")
         )
       ),
       React.createElement(SI)
