@@ -365,14 +365,15 @@ function mqWageForTeam(team, mqSettings) {
 // ── 量産見積もり ────────────────────────────────────────────
 // 社長決定 2026-12-31。割増は縫製料金だけに掛ける。裁断・仕上げは割増前の縫製料金に掛ける。
 // 2次加工は対象外。合計を10円単位で切り上げ。
-// 社長指示 2026-12-31。ロットの裁断賃合計が判定額を下回るときは裁断賃にもロット割増を掛ける。
+// 社長決定 2026-12-31。ロットの裁断賃合計が判定額に満たないときは、裁断賃を縫製工賃の 15%（cutLowPct）にする。
 // 柄合わせ裁断は無条件で上乗せする（入力した額をそのまま足し、割増は掛けない）。
 // ここは既定値。mqSettings.quote に保存値があればそちらを使う（読み出しは quoteSettingsOf の1か所）
 const QUOTE_DEFAULTS = {
   yenPerMin: 65,        // 分単価（円/分）
   cutPct: 10,           // 裁断賃（縫製料金に対する %）
   finishPct: 5,         // 仕上げ（縫製料金に対する %）
-  cutMinTotal: 35000,   // 裁断賃の合計（1着の裁断賃 × 想定枚数）がこの金額を下回るロットは、裁断賃にもロット割増を掛ける
+  cutMinTotal: 35000,   // 裁断賃の合計（1着の裁断賃 × 想定枚数）の判定額（円）。0 なら判定しない
+  cutLowPct: 15,        // 裁断賃の合計（通常の裁断率 × 想定枚数）が cutMinTotal を下回るロットは、裁断率をこの値（縫製工賃に対する %）にする
   // ロット割増。maxQty 以下の枚数に pct を掛ける。昇順。どれにも当たらなければ 0%
   lotTiers: [
     { maxQty: 10, pct: 50 },
@@ -410,16 +411,17 @@ function calcMassQuote(input, settings) {
   const lotPct = lotUpPct(input.lotQty, settings.lotTiers);
   const lotUp = sew * lotPct / 100; // 割増は縫製料金だけ
   const cutBase = sew * settings.cutPct / 100; // 裁断・仕上げは割増前の縫製料金に掛ける
-  // 社長指示 2026-12-31: ロットの裁断賃合計が判定額を下回るときは裁断賃にも割増（枚数未入力なら割増なし）
+  // 社長決定 2026-12-31: ロットの裁断賃合計が判定額に満たないときは裁断率を cutLowPct にする（枚数未入力なら通常の率）
   const cutTotal = noLot ? 0 : cutBase * input.lotQty;
   const cutLow = !noLot && settings.cutMinTotal > 0 && Math.round(cutTotal * 100) / 100 < settings.cutMinTotal; // 計算誤差は 0.01 円で丸めて比べる
-  const cutLotUp = cutLow ? cutBase * lotPct / 100 : 0;
+  const cutPctUsed = cutLow ? settings.cutLowPct : settings.cutPct;
+  const cutStd = sew * cutPctUsed / 100; // 柄合わせの上乗せを除いた裁断賃
   const patternCut = Number(input.patternCutYen) > 0 ? Number(input.patternCutYen) : 0; // 社長指示 2026-12-31: 柄合わせは無条件で上乗せ（割増の対象外）
-  const cut = cutBase + cutLotUp + patternCut;
+  const cut = cutStd + patternCut;
   const finish = sew * settings.finishPct / 100;
   const secondary = Number(input.secondaryYen) > 0 ? Number(input.secondaryYen) : 0; // 2次加工は割増の対象外
   const raw = sew + lotUp + cut + finish + secondary;
-  return { sew: sew, lotPct: lotPct, lotUp: lotUp, cut: cut, cutBase: cutBase, cutLotUp: cutLotUp, patternCut: patternCut, cutLow: cutLow, cutTotal: cutTotal, finish: finish, secondary: secondary, raw: raw, unitPrice: roundUp10(raw), noLot: noLot };
+  return { sew: sew, lotPct: lotPct, lotUp: lotUp, cut: cut, cutBase: cutBase, cutStd: cutStd, cutPctUsed: cutPctUsed, patternCut: patternCut, cutLow: cutLow, cutTotal: cutTotal, finish: finish, secondary: secondary, raw: raw, unitPrice: roundUp10(raw), noLot: noLot };
 }
 // ロット別の単価表。各区分の上限枚数と、最後の区分の上限+1枚（既定なら100枚）で計算する。
 // 見積もりできない入力（縫製時間なし）のときは空配列
@@ -447,11 +449,12 @@ function quoteSettingsOf(data) {
     cutPct: pick("cutPct"),
     finishPct: pick("finishPct"),
     cutMinTotal: pick("cutMinTotal"),
+    cutLowPct: pick("cutLowPct"),
     lotTiers: (tiersOk ? t : QUOTE_DEFAULTS.lotTiers).map((x) => ({ maxQty: x.maxQty, pct: x.pct })),
   };
 }
 // 設定画面の入力（文字列）を数値にして検証する。
-// form は yenPerMin・cutPct・finishPct・cutMinTotal と、4段の lotTiers（各 maxQty・pct）。
+// form は yenPerMin・cutPct・finishPct・cutMinTotal・cutLowPct と、4段の lotTiers（各 maxQty・pct）。
 // 返り値は settings を持つオブジェクト、不正なら error を持つオブジェクト
 function parseQuoteSettings(form) {
   const f = form || {};
@@ -463,12 +466,14 @@ function parseQuoteSettings(form) {
   if (!isPct(finishPct)) return { error: "仕上げは0〜200%で入力してください" };
   const cutMinTotal = num(f.cutMinTotal);
   if (!(Number.isInteger(cutMinTotal) && cutMinTotal >= 0)) return { error: "裁断賃の割増判定額は0以上の整数で入力してください（0なら判定しません）" };
+  const cutLowPct = num(f.cutLowPct);
+  if (!isPct(cutLowPct)) return { error: "判定額未満のときの裁断率は0〜200%で入力してください" };
   if (!Array.isArray(f.lotTiers) || f.lotTiers.length !== 4) return { error: "ロット割増は4段すべて入力してください" };
   const lotTiers = f.lotTiers.map((t) => ({ maxQty: num(t && t.maxQty), pct: num(t && t.pct) }));
   if (!lotTiers.every((t) => Number.isInteger(t.maxQty) && t.maxQty >= 1)) return { error: "ロット割増の枚数は1以上の整数で入力してください" };
   if (!lotTiers.every((t) => isPct(t.pct))) return { error: "ロット割増の率は0〜200%で入力してください" };
   if (!lotTiers.every((t, i) => i === 0 || t.maxQty > lotTiers[i - 1].maxQty)) return { error: "ロット割増の枚数は上の段から小さい順に入力してください" };
-  return { settings: { yenPerMin: yenPerMin, cutPct: cutPct, finishPct: finishPct, cutMinTotal: cutMinTotal, lotTiers: lotTiers } };
+  return { settings: { yenPerMin: yenPerMin, cutPct: cutPct, finishPct: finishPct, cutMinTotal: cutMinTotal, cutLowPct: cutLowPct, lotTiers: lotTiers } };
 }
 // 量産に使う品番。空ならサンプル品番をそのまま使う
 function massPartNoOf(sample) {
@@ -513,8 +518,8 @@ function quoteUntouched(part, form) {
 }
 // 係数の表示用の文字列
 function quoteCoefText(s) {
-  // 判定額が無い（以前の見積もり）・0 のときは判定額を出さない
-  return s.yenPerMin + "円/分・裁断" + s.cutPct + "%・仕上げ" + s.finishPct + "%" + (s.cutMinTotal > 0 ? "・裁断割増判定 " + s.cutMinTotal.toLocaleString() + "円" : "");
+  // 判定額か裁断率が無い（以前の見積もり）・判定額が 0 のときは出さない
+  return s.yenPerMin + "円/分・裁断" + s.cutPct + "%・仕上げ" + s.finishPct + "%" + (s.cutMinTotal > 0 && s.cutLowPct !== undefined ? "・" + s.cutMinTotal.toLocaleString() + "円未満は裁断" + s.cutLowPct + "%" : "");
 }
 function quoteTiersText(s) {
   return (s.lotTiers || []).map((t) => t.maxQty + "枚以下" + t.pct + "%").join("・");
@@ -2203,7 +2208,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     } else {
       // 見積もりが無い・入力が変わった・計算し直しの指定があるときは、今の係数・担当者名・今日の日付で作る
       massQuote = calc ? Object.assign({}, input, {
-        settings: settings, sew: calc.sew, lotUp: calc.lotUp, cut: calc.cut, cutBase: calc.cutBase, cutLotUp: calc.cutLotUp, patternCut: calc.patternCut, finish: calc.finish, unitPrice: calc.unitPrice,
+        settings: settings, sew: calc.sew, lotUp: calc.lotUp, cut: calc.cut, cutBase: calc.cutBase, cutStd: calc.cutStd, cutPctUsed: calc.cutPctUsed, cutLow: calc.cutLow, patternCut: calc.patternCut, finish: calc.finish, unitPrice: calc.unitPrice,
         tantousha: tantousha, at: today(),
       }) : null;
     }
@@ -2246,8 +2251,8 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     return React.createElement("div", null,
       line("縫製", v.sew),
       line("ロット割増（" + v.lotPct + "%）", v.lotUp),
-      line("裁断", v.cutBase === undefined ? v.cut : v.cutBase), // cutBase の無い以前の見積もりは裁断の合計を出す
-      v.cutLotUp > 0 && line("裁断のロット割増（" + v.lotPct + "%・裁断合計 " + yen(v.cutTotal) + " < " + yen(v.cutMinTotal) + "）", v.cutLotUp),
+      // cutStd の無い以前の見積もりは、裁断の合計から柄合わせの上乗せ（次の行）を除いた額を出す
+      line(v.cutLow ? "裁断（" + v.cutPctUsed + "%・裁断合計 " + yen(v.cutTotal) + " < " + yen(v.cutMinTotal) + "のため）" : "裁断", v.cutStd === undefined ? (v.cut || 0) - (v.patternCut || 0) : v.cutStd),
       v.patternCut > 0 && line("柄合わせ裁断 上乗せ", v.patternCut),
       line("仕上げ", v.finish),
       line("2次加工" + (v.secondaryNote ? "（" + v.secondaryNote + "）" : ""), v.secondary),
@@ -2260,7 +2265,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
   }
   // 保存済みの massQuote を内訳表示の形にする
   function savedQuoteView(q) {
-    return { sew: q.sew, lotPct: lotUpPct(q.lotQty, q.settings.lotTiers), lotUp: q.lotUp, cut: q.cut, cutBase: q.cutBase, cutLotUp: q.cutLotUp, patternCut: q.patternCut, cutTotal: (q.cutBase || 0) * (q.lotQty || 0), cutMinTotal: q.settings.cutMinTotal, finish: q.finish, secondary: q.secondaryYen, secondaryNote: q.secondaryNote, unitPrice: q.unitPrice, noLot: !(q.lotQty > 0) };
+    return { sew: q.sew, lotPct: lotUpPct(q.lotQty, q.settings.lotTiers), lotUp: q.lotUp, cut: q.cut, cutBase: q.cutBase, cutStd: q.cutStd, cutPctUsed: q.cutPctUsed, cutLow: q.cutLow, patternCut: q.patternCut, cutTotal: (q.cutBase || 0) * (q.lotQty || 0), cutMinTotal: q.settings.cutMinTotal, finish: q.finish, secondary: q.secondaryYen, secondaryNote: q.secondaryNote, unitPrice: q.unitPrice, noLot: !(q.lotQty > 0) };
   }
 
   function toggleSampleDone(part) {
@@ -6492,7 +6497,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     // 量産見積もりの係数。入力するまでは保存されている値を表示する
     const cur = quoteSettingsOf(data);
     const qForm = ui.quoteForm || {
-      yenPerMin: String(cur.yenPerMin), cutPct: String(cur.cutPct), finishPct: String(cur.finishPct), cutMinTotal: String(cur.cutMinTotal),
+      yenPerMin: String(cur.yenPerMin), cutPct: String(cur.cutPct), finishPct: String(cur.finishPct), cutMinTotal: String(cur.cutMinTotal), cutLowPct: String(cur.cutLowPct),
       lotTiers: cur.lotTiers.map((t) => ({ maxQty: String(t.maxQty), pct: String(t.pct) })),
     };
     const setQForm = (patch) => set({ quoteForm: Object.assign({}, qForm, { error: "" }, patch), quoteSaved: false });
@@ -6526,8 +6531,9 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
           React.createElement(FormRow, { label: "仕上げ（縫製料金の%）" }, qInputEl("仕上げ（%）", qForm.finishPct, (v) => setQForm({ finishPct: v }))),
           React.createElement(FormRow, { label: "裁断賃の割増判定額（円）" },
             qInputEl("裁断賃の割増判定額（円）", qForm.cutMinTotal, (v) => setQForm({ cutMinTotal: v })),
-            React.createElement("div", { style: { fontSize: 11, color: "var(--soft)", marginTop: 4, lineHeight: 1.6 } }, "ロットの裁断賃合計がこの額を下回ると、裁断賃にも枚数区分の割増を掛けます。0 なら掛けません")
+            React.createElement("div", { style: { fontSize: 11, color: "var(--soft)", marginTop: 4, lineHeight: 1.6 } }, "ロットの裁断賃合計（通常の裁断率で計算）がこの額を下回ると、裁断率を下の値にします。0 なら判定しません")
           ),
+          React.createElement(FormRow, { label: "判定額未満のときの裁断率（%）" }, qInputEl("判定額未満のときの裁断率（%）", qForm.cutLowPct, (v) => setQForm({ cutLowPct: v }))),
           React.createElement(FormRow, { label: "ロット割増（縫製料金に上乗せ）" },
             qForm.lotTiers.map((t, i) => React.createElement("div", { key: i, style: { display: "flex", alignItems: "center", gap: 6, marginBottom: 8, fontSize: 13, color: "var(--soft)" } },
               React.createElement("div", { style: { flex: 1, minWidth: 0 } }, qInputEl((i + 1) + "段目の枚数", t.maxQty, (v) => setTier(i, { maxQty: v }))),

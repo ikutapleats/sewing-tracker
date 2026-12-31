@@ -38,14 +38,14 @@ const calc = (sewMin, lotQty, secondaryYen) => api.calcMassQuote({ sewMin, lotQt
   .forEach(([yen, out]) => assert.strictEqual(api.roundUp10(yen), out, "yen=" + yen));
 
 // 3) 検算（係数は既定値）
-// 縫製1950 + 割増292.5 + 裁断(195 + 195×15%=29.25) + 仕上げ97.5 = 2564.25（裁断合計 195×50=9750 < 35000）
-assert.deepStrictEqual(calc(30, 50), { sew: 1950, lotPct: 15, lotUp: 292.5, cut: 224.25, cutBase: 195, cutLotUp: 29.25, patternCut: 0, cutLow: true, cutTotal: 9750, finish: 97.5, secondary: 0, raw: 2564.25, unitPrice: 2570, noLot: false });
-assert.strictEqual(calc(30, 100).unitPrice, 2250);
-assert.strictEqual(calc(30, 10).unitPrice, 3320); // 1950+975+195+97.5(裁断割増50%)+97.5 = 3315
+// 縫製1950 + 割増292.5 + 裁断15% 292.5 + 仕上げ97.5 = 2632.5（裁断合計 195×50=9750 < 35000）
+assert.deepStrictEqual(calc(30, 50), { sew: 1950, lotPct: 15, lotUp: 292.5, cut: 292.5, cutBase: 195, cutStd: 292.5, cutPctUsed: 15, patternCut: 0, cutLow: true, cutTotal: 9750, finish: 97.5, secondary: 0, raw: 2632.5, unitPrice: 2640, noLot: false });
+assert.strictEqual(calc(30, 100).unitPrice, 2340); // 割増0: 1950+292.5+97.5 = 2340（裁断合計 19500 < 35000）
+assert.strictEqual(calc(30, 10).unitPrice, 3320); // 1950+975+292.5+97.5 = 3315
 const sec = calc(30, 50, 300);
 assert.strictEqual(sec.lotUp, 292.5); // 2次加工には割増を掛けない
-assert.strictEqual(sec.raw, 2864.25); // 2564.25 + 300
-assert.strictEqual(sec.unitPrice, 2870);
+assert.strictEqual(sec.raw, 2932.5); // 2632.5 + 300
+assert.strictEqual(sec.unitPrice, 2940);
 
 // 4) 枚数未入力・0・負は割増なし
 ["", 0, -1, undefined].forEach((q) => {
@@ -59,13 +59,13 @@ assert.strictEqual(sec.unitPrice, 2870);
 [0, 0.5, -1, NaN, "", "30", undefined, null].forEach((m) => assert.strictEqual(calc(m, 50), null, "sewMin=" + m));
 assert.strictEqual(api.calcMassQuote(null, S), null);
 assert.strictEqual(calc(29.5, 50).sew, 1917.5);
-assert.strictEqual(calc(29.5, 50).unitPrice, 2530); // 2492.75 + 裁断割増 191.75×15%=28.7625 = 2521.5125
+assert.strictEqual(calc(29.5, 50).unitPrice, 2590); // 1917.5+287.625+裁断15% 287.625+95.875 = 2588.625
 
 // 6) ロット別単価表
 const table = api.lotPriceTable({ sewMin: 30, secondaryYen: 0, lotQty: 50 }, S);
 assert.deepStrictEqual(table.map((r) => r.label), ["10枚以下", "11〜30枚", "31〜60枚", "61〜99枚", "100枚以上"]);
 assert.deepStrictEqual(table.map((r) => r.qty), [10, 30, 60, 99, 100]);
-assert.deepStrictEqual(table.map((r) => r.unitPrice), [3320, 2890, 2570, 2460, 2250]);
+assert.deepStrictEqual(table.map((r) => r.unitPrice), [3320, 2930, 2640, 2540, 2340]);
 assert.deepStrictEqual(api.lotPriceTable({ sewMin: 0 }, S), []);
 
 // 7) 係数の読み出し
@@ -81,8 +81,8 @@ const broken = api.quoteSettingsOf({ mqSettings: { quote: { yenPerMin: 0, cutPct
 assert.deepStrictEqual(broken, api.QUOTE_DEFAULTS);
 
 // 8) 設定画面の入力の検証
-const form = () => ({ yenPerMin: "70", cutPct: "10", finishPct: "5", cutMinTotal: "35000", lotTiers: [{ maxQty: "10", pct: "50" }, { maxQty: "30", pct: "30" }, { maxQty: "60", pct: "15" }, { maxQty: "99", pct: "0" }] });
-assert.deepStrictEqual(api.parseQuoteSettings(form()).settings, { yenPerMin: 70, cutPct: 10, finishPct: 5, cutMinTotal: 35000, lotTiers: [{ maxQty: 10, pct: 50 }, { maxQty: 30, pct: 30 }, { maxQty: 60, pct: 15 }, { maxQty: 99, pct: 0 }] });
+const form = () => ({ yenPerMin: "70", cutPct: "10", finishPct: "5", cutMinTotal: "35000", cutLowPct: "15", lotTiers: [{ maxQty: "10", pct: "50" }, { maxQty: "30", pct: "30" }, { maxQty: "60", pct: "15" }, { maxQty: "99", pct: "0" }] });
+assert.deepStrictEqual(api.parseQuoteSettings(form()).settings, { yenPerMin: 70, cutPct: 10, finishPct: 5, cutMinTotal: 35000, cutLowPct: 15, lotTiers: [{ maxQty: 10, pct: 50 }, { maxQty: 30, pct: 30 }, { maxQty: 60, pct: 15 }, { maxQty: 99, pct: 0 }] });
 const bad = (mut) => { const f = form(); mut(f); const r = api.parseQuoteSettings(f); assert.ok(r.error && !r.settings, JSON.stringify(f)); };
 bad((f) => { f.lotTiers[1].maxQty = "10"; });   // 昇順でない（同じ）
 bad((f) => { f.lotTiers[2].maxQty = "20"; });   // 昇順でない（逆）
@@ -123,10 +123,10 @@ assert.strictEqual(api.quoteUntouched({ massEstMin: 40 }, { sewMin: "41" }), fal
 assert.strictEqual(api.quoteUntouched({ massEstMin: 40 }, { sewMin: "40", lotQty: "10" }), false);
 
 // 12) calcMassQuote・roundUp10・lotUpPct の端
-assert.strictEqual(calc(30, 50, "300").unitPrice, 2870);
-assert.strictEqual(calc(30, 50, "300").raw, 2864.25);
+assert.strictEqual(calc(30, 50, "300").unitPrice, 2940);
+assert.strictEqual(calc(30, 50, "300").raw, 2932.5);
 assert.strictEqual(calc(30, 50, -300).secondary, 0);
-assert.strictEqual(calc(30, 50, -300).unitPrice, 2570);
+assert.strictEqual(calc(30, 50, -300).unitPrice, 2640);
 assert.strictEqual(calc(30, 10.5).lotPct, 30);
 assert.strictEqual(calc(30, 99.5).lotPct, 0);
 assert.strictEqual(api.roundUp10(2535.0000001), 2540);
@@ -138,7 +138,7 @@ const S199 = Object.assign({}, S, { lotTiers: S.lotTiers.slice(0, 3).concat([{ m
 const t199 = api.lotPriceTable({ sewMin: 30, secondaryYen: 300, lotQty: 0 }, S199);
 assert.deepStrictEqual(t199.map((r) => r.label).slice(-2), ["61〜199枚", "200枚以上"]);
 assert.strictEqual(t199[4].qty, 200);
-assert.deepStrictEqual(t199.map((r) => r.unitPrice), [3620, 3190, 2870, 2740, 2550]);
+assert.deepStrictEqual(t199.map((r) => r.unitPrice), [3620, 3230, 2940, 2740, 2550]);
 
 // 14) 係数の入力は前後の空白があってもよい
 const spaced = form();
@@ -151,22 +151,29 @@ assert.strictEqual(api.massPartNoOf({ partNo: "26AW-001", massPartNo: null }), "
 assert.strictEqual(api.massPartNoOf({ partNo: "26AW-001", massPartNo: "  " }), "26AW-001");
 assert.strictEqual(api.massPartNoOf({ partNo: "26AW-001", massPartNo: " 26AW-001M " }), "26AW-001M");
 
-// 16) 裁断賃の割増と柄合わせ裁断（社長指示 2026-12-31）
+// 16) 裁断賃の判定と柄合わせ裁断（社長決定 2026-12-31: 35,000円に満たない場合は裁断賃を縫製工賃の15%にする）
 const q = (extra, settings) => api.calcMassQuote(Object.assign({ sewMin: 30, secondaryYen: 0, lotQty: 50 }, extra), settings || S);
-assert.strictEqual(q({}).unitPrice, 2570);                 // 2564.25
-assert.strictEqual(q({ lotQty: 100 }).unitPrice, 2250);    // 割増0%: 1950+195+97.5 = 2242.5
-assert.strictEqual(q({ lotQty: 100 }).cutLotUp, 0);
-assert.strictEqual(q({ patternCutYen: 100 }).raw, 2664.25); // 2564.25 + 100（上乗せに割増は掛けない）
-assert.strictEqual(q({ patternCutYen: 100 }).unitPrice, 2670);
-assert.strictEqual(q({ patternCutYen: 100 }).cut, 324.25);  // 195 + 29.25 + 100
+// 30分・50枚: 1950+割増292.5+裁断15% 292.5+仕上げ97.5 = 2632.5（裁断合計 9,750 < 35,000）
+assert.deepStrictEqual([q({}).raw, q({}).unitPrice, q({}).cutPctUsed], [2632.5, 2640, 15]);
+// 30分・100枚: 1950+0+292.5+97.5 = 2340（裁断合計 19,500 < 35,000）
+assert.deepStrictEqual([q({ lotQty: 100 }).raw, q({ lotQty: 100 }).unitPrice, q({ lotQty: 100 }).cutLow], [2340, 2340, true]);
+// 30分・50枚・柄合わせ100円: 2632.5+100 = 2732.5（上乗せに割増は掛けない）
+assert.deepStrictEqual([q({ patternCutYen: 100 }).raw, q({ patternCutYen: 100 }).unitPrice], [2732.5, 2740]);
+assert.strictEqual(q({ patternCutYen: 100 }).cut, 392.5);   // 292.5 + 100
 assert.strictEqual(q({ patternCutYen: -100 }).patternCut, 0);
-const big = q({ sewMin: 300 });                             // 裁断合計 1950×50 = 97,500 ≥ 35,000
-assert.deepStrictEqual([big.cutLow, big.cutLotUp, big.raw, big.unitPrice], [false, 0, 25350, 25350]); // 19500+2925+1950+975
-assert.deepStrictEqual([q({ lotQty: 0 }).cutLow, q({ lotQty: 0 }).cutLotUp], [false, 0]); // 枚数未入力は割増なし
+// 300分・50枚: 裁断合計 1950×50 = 97,500 ≥ 35,000 → 裁断10%。19500+2925+1950+975 = 25350
+const big = q({ sewMin: 300 });
+assert.deepStrictEqual([big.cutLow, big.cutPctUsed, big.cutStd, big.raw, big.unitPrice], [false, 10, 1950, 25350, 25350]);
+// 30分・枚数未入力: 裁断10%。1950+195+97.5 = 2242.5
+const none = q({ lotQty: 0 });
+assert.deepStrictEqual([none.cutLow, none.cutPctUsed, none.cutStd, none.unitPrice], [false, 10, 195, 2250]);
 const at = (min) => q({}, Object.assign({}, S, { cutMinTotal: min }));
 assert.strictEqual(at(9750).cutLow, false);                 // ちょうどは「下回る」ではない
 assert.strictEqual(at(9751).cutLow, true);
-assert.deepStrictEqual([at(0).cutLotUp, at(0).unitPrice], [0, 2540]); // 0 は判定しない: 2535
+assert.deepStrictEqual([at(0).cutLow, at(0).unitPrice], [false, 2540]); // 0 は判定しない: 2535
+assert.strictEqual(api.quoteSettingsOf({ mqSettings: { quote: { cutLowPct: 20 } } }).cutLowPct, 20);
+[-1, "15", NaN].forEach((v) => assert.strictEqual(api.quoteSettingsOf({ mqSettings: { quote: { cutLowPct: v } } }).cutLowPct, 15, "cutLowPct=" + v));
+["-1", "", "201"].forEach((v) => bad((f) => { f.cutLowPct = v; }));
 assert.strictEqual(api.quoteSettingsOf({ mqSettings: { quote: { cutMinTotal: 0 } } }).cutMinTotal, 0);
 [-1, "100", NaN].forEach((v) => assert.strictEqual(api.quoteSettingsOf({ mqSettings: { quote: { cutMinTotal: v } } }).cutMinTotal, 35000, "cutMinTotal=" + v));
 ["-1", "1.5", "", "abc"].forEach((v) => bad((f) => { f.cutMinTotal = v; }));
