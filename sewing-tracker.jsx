@@ -118,7 +118,8 @@ const INIT_UI = {
   addPartForm: { partNo: "", partName: "", unitPrice: "", pleatsPrice: "", qty: "", estMinPerUnit: "", deadline: "", status: "未着手", note: "", assignee: "未割当", assigneeType: "team", vendorId: "", sellPrice: "", vendorPrice: "", brandId: "", workMonth: today().slice(0, 7), plan: emptyPlan() },
   editPartForm: null,
   memberForm: { memberId: "", partId: "", hours: "", other: "", otherOn: false, date: today() },
-  qtyForm: { partId: "", qty: "", date: today() },
+  // 完成枚数のまとめ入力（リーダー画面）。vals は 品番ID → 入力中の文字列。other は「ほかの日」の日付欄を開いているか。date は "" なら記録時点の今日（画面を開いたまま日付をまたいでも前日に入らないように）
+  qtyQuick: { date: "", vals: {}, other: false },
   addMemberForm: { name: "" }, addVendorForm: { name: "" },
   targetForm: { month: today().slice(0, 7), team: TEAMS[0], sales: "", members: "", workDays: "", hoursPerDay: "" },
   activePartId: null, masterFilter: "all", summaryMonth: today().slice(0, 7),
@@ -453,6 +454,56 @@ function qtyRecentOf(qtyRecords, parts, team, todayStr) {
     .map(function (x) { return x.r; });
 }
 
+// ── 完成枚数のまとめ入力（リーダー画面）──
+// "YYYY-MM-DD" を "M/D"（ゼロ埋めなし）にする。空や形が違うときは ""
+function fmtMD(ds) {
+  const m = /^\d{4}-(\d{2})-(\d{2})$/.exec(ds || "");
+  return m ? Number(m[1]) + "/" + Number(m[2]) : "";
+}
+
+// 品番を納期の近い順に並べる。納期なしは最後、同じ納期は元の順。元の配列は変えない
+function sortByDeadline(parts) {
+  return (parts || []).slice().sort(function (a, b) {
+    const x = a.deadline || "", y = b.deadline || "";
+    if (x === y) return 0;
+    if (!x) return 1;
+    if (!y) return -1;
+    return x < y ? -1 : 1;
+  });
+}
+
+// 入力中の値から、記録する行だけを取り出す。1以上の整数だけが対象
+// （空欄・0・負の数・小数・数字でないものは、エラーにせず数えない。parts に無い品番の値は捨てる）
+// 返り値: [{ partId, qty }]（parts の並び順）
+function qtyQuickRows(vals, parts) {
+  const rows = [];
+  (parts || []).forEach(function (p) {
+    const raw = (vals || {})[p.id];
+    const s = String(raw === undefined || raw === null ? "" : raw).trim();
+    if (!/^\d+$/.test(s)) return;
+    const qty = parseInt(s, 10);
+    if (qty >= 1) rows.push({ partId: p.id, qty: qty });
+  });
+  return rows;
+}
+
+// 【注意】これは完成の確定値ではない。結果を集計・売上・進捗に使ってはならない。リーダー画面の目安ボタン専用。
+// （最終工程が終わった＝完成、ではないため。押すと枚数欄に入るだけで、記録はリーダーが確かめて行う）
+// 「最終工程まで終わっていて、まだ完成として入力されていない枚数」を返す。
+// 最終工程＝今の工程表の type==="step" の最後。工程表を作り直す前の記録（今の工程表に無い stepId）は数えない。
+// 工程表が無い・最終工程の記録が無い・結果が0以下 のときは 0。受注数の残りを超えるときは残りで頭打ち
+function qtyHintOf(part, koteiSheets, koteiRecords, completedQty) {
+  const steps = koteiSheetSteps(koteiSheets, part.id);
+  if (steps.length === 0) return 0;
+  const lastId = steps[steps.length - 1].id;
+  const made = (koteiRecords || []).reduce(function (a, r) {
+    return r && r.partId === part.id && r.stepId === lastId ? a + (Number(r.qty) || 0) : a;
+  }, 0);
+  const done = Number(completedQty) || 0;
+  const remain = Math.max((Number(part.qty) || 0) - done, 0);
+  return Math.max(0, Math.floor(Math.min(made - done, remain)));
+}
+
 // 訂正ダイアログの品番の選択肢。いまの品番と同じ担当（チーム）の進行中の品番を出す。
 // いまの品番が完了済みで選択肢に入らないときは、先頭に加える（選択欄が空にならないように）。
 function qtyFixPartOptions(parts, rec) {
@@ -748,6 +799,9 @@ function App() {
   const [ui, setUi] = useState(INIT_UI);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  // 完成枚数のまとめ送信中か（saving はほかの保存が終わると false になるので、二度押し防止は専用に持つ）
+  const [qtySending, setQtySending] = useState(false);
+  const qtySendingRef = useRef(false); // 再描画より先に次の押下が来ても二重に送らないための印
   const [saveError, setSaveError] = useState(false);
   const saveQueue = useRef(null);
   const savingRef = useRef(false);
@@ -756,7 +810,7 @@ function App() {
   const setAP = (patch) => setUi((p) => Object.assign({}, p, { addPartForm: Object.assign({}, p.addPartForm, patch) }));
   const setEP = (patch) => setUi((p) => Object.assign({}, p, { editPartForm: Object.assign({}, p.editPartForm, patch) }));
   const setMF = (patch) => setUi((p) => Object.assign({}, p, { memberForm: Object.assign({}, p.memberForm, patch) }));
-  const setQF = (patch) => setUi((p) => Object.assign({}, p, { qtyForm: Object.assign({}, p.qtyForm, patch) }));
+  const setQQ = (patch) => setUi((p) => Object.assign({}, p, { qtyQuick: Object.assign({}, p.qtyQuick, patch) }));
   const setTF = (patch) => setUi((p) => Object.assign({}, p, { targetForm: Object.assign({}, p.targetForm, patch) }));
   const setKQ = (patch) => setUi((p) => Object.assign({}, p, { kEntryQty: Object.assign({}, p.kEntryQty, patch) }));
 
@@ -794,6 +848,7 @@ function App() {
     if (savingRef.current) return; // 保存中・保存待ちのときは触らない
     try {
       const d = await gasLoad();
+      if (savingRef.current) return; // 読み込み中に保存が始まっていたら、古い内容で上書きしない
       const merged = Object.assign({}, EMPTY_DATA, d);
       if (!Array.isArray(merged.members)) merged.members = [];
       if (!Array.isArray(merged.vendors)) merged.vendors = [];
@@ -851,7 +906,8 @@ function App() {
   // 起動時: 前回失敗して残った未送信分を自動で再送する
   useEffect(() => { if (loadPending().length > 0) retryPending(); }, []); // eslint-disable-line
 
-  useEffect(() => { savingRef.current = saving; }, [saving]);
+  // まとめ送信中も「保存中」とみなす（別の保存が先に終わっても、再読込で未送信の行が消えたり、再試行が重なったりしないように）
+  useEffect(() => { savingRef.current = saving || qtySending; }, [saving, qtySending]);
 
   useEffect(() => {
     let last = 0;
@@ -1206,16 +1262,32 @@ function App() {
     ).finally(() => { recFixInFlight = false; setSaving(false); });
   }
 
-  function addQtyRecord() {
-    const f = ui.qtyForm;
-    if (!f.partId || !f.qty) return;
-    const newRecord = { id: genId(), partId: f.partId, qty: parseFloat(f.qty), date: f.date || today() };
-    const nd = Object.assign({}, data, { qtyRecords: (data.qtyRecords || []).concat([newRecord]) });
-    setData(nd);
-    setQF({ qty: "", partId: "", date: today() });
+  // 完成枚数をまとめて記録する（リーダー画面）。画面へは一度に足し、サーバーへは1件ずつ順番に送る。
+  // 再送や成否の判定は gasAddSafe に任せる（失敗した分は未送信の待ち行列に積まれる）
+  async function saveQtyQuick() {
+    if (qtySendingRef.current || saving) return; // 二度押し防止
+    const rows = qtyQuickRows(ui.qtyQuick.vals, sortByDeadline(teamParts));
+    if (rows.length === 0) return;
+    const date = ui.qtyQuick.date || today();
+    const newRecords = rows.map((r) => ({ id: genId(), partId: r.partId, qty: r.qty, date }));
+    setData((d) => Object.assign({}, d, { qtyRecords: (d.qtyRecords || []).concat(newRecords) }));
+    setQQ({ vals: {} }); // 日付は変えない
+    qtySendingRef.current = true;
+    setQtySending(true);
     setSaving(true);
     setSaveError(false);
-    gasAddQtyRecord(newRecord).catch((e) => { console.error(e); setSaveError(true); }).finally(() => setSaving(false));
+    let failed = false;
+    try {
+      for (const rec of newRecords) {
+        // 1件失敗しても残りは続ける
+        try { await gasAddQtyRecord(rec); } catch (e) { console.error(e); failed = true; }
+      }
+      if (failed) setSaveError(true);
+    } finally {
+      qtySendingRef.current = false;
+      setQtySending(false);
+      setSaving(false);
+    }
   }
 
   // ── 完成枚数の訂正（品番・枚数・日付）と削除 ──
@@ -1281,9 +1353,10 @@ function App() {
   // 行を押すと訂正ダイアログが開く。showPart=true のとき品番も出す。
   function qtyRowEl(r, showPart) {
     const part = data.parts.find((p) => p.id === r.partId);
+    // まとめ送信中は、まだサーバーに無い行を直せてしまうため押せなくする
     return React.createElement("button", {
-      key: r.id, type: "button",
-      style: { display: "flex", alignItems: "center", gap: 10, width: "100%", minHeight: 44, background: "none", border: "none", borderBottom: "1px solid #f0eeea", padding: "6px 0", fontSize: 14, color: "var(--ink)", textAlign: "left", cursor: "pointer", fontFamily: "inherit" },
+      key: r.id, type: "button", disabled: qtySending,
+      style: { display: "flex", alignItems: "center", gap: 10, width: "100%", minHeight: 44, background: "none", border: "none", borderBottom: "1px solid #f0eeea", padding: "6px 0", fontSize: 14, color: "var(--ink)", textAlign: "left", cursor: qtySending ? "default" : "pointer", opacity: qtySending ? 0.6 : 1, fontFamily: "inherit" },
       onClick: () => set({ qtyFixDlg: { id: r.id, partId: r.partId, qty: "", date: r.date, err: "", busy: false, confirmDel: false } }),
     },
       React.createElement("span", { style: { flex: "0 0 auto", color: "var(--soft)", fontSize: 13 } }, r.date.slice(5).replace("-", "/")),
@@ -1874,12 +1947,16 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     React.createElement("div", { style: { color: "#aaa", fontSize: 14 } }, "読み込み中...")
   );
 
-  const SI = () => React.createElement("div", { style: { position: "fixed", bottom: 16, right: 16, zIndex: 100 } },
-    saving && React.createElement("div", { style: st.saveBadge }, "保存中..."),
-    // 未送信キューがあるときはボタン化: タップで再送（入力内容は端末に保持されているので消えない）
-    !saving && pendingN > 0 && React.createElement("button", { style: Object.assign({}, st.saveBadge, { background: "var(--aka)", border: "none", cursor: "pointer" }), onClick: retryPending }, "保存失敗 - 未送信" + pendingN + "件を再試行"),
-    !saving && pendingN === 0 && saveError && React.createElement("div", { style: Object.assign({}, st.saveBadge, { background: "var(--aka)" }) }, "保存失敗 - もう一度お試しください")
-  );
+  // bottom: 画面下に固定ボタンがある画面では、重ならないように高さを指定する
+  const SI = (p) => {
+    const busy = saving || qtySending; // まとめ送信中も保存中として扱う
+    return React.createElement("div", { style: { position: "fixed", bottom: (p && p.bottom) || 16, right: 16, zIndex: 100 } },
+      busy && React.createElement("div", { style: st.saveBadge }, "保存中..."),
+      // 未送信キューがあるときはボタン化: タップで再送（入力内容は端末に保持されているので消えない）
+      !busy && pendingN > 0 && React.createElement("button", { style: Object.assign({}, st.saveBadge, { background: "var(--aka)", border: "none", cursor: "pointer" }), onClick: retryPending }, "保存失敗 - 未送信" + pendingN + "件を再試行"),
+      !busy && pendingN === 0 && saveError && React.createElement("div", { style: Object.assign({}, st.saveBadge, { background: "var(--aka)" }) }, "保存失敗 - もう一度お試しください")
+    );
+  };
 
   if (ui.screen === "home") {
     const unassigned = partSummary.filter((p) => (!p.assignee || p.assignee === "未割当") && !p.closedAt).length;
@@ -1917,7 +1994,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
               cnt > 0 && React.createElement("span", { style: { fontSize: 11, color: "#aaa" } }, cnt + "品番進行中")
             ),
             React.createElement("div", { style: { display: "flex", gap: 8 } },
-              React.createElement(RoleBtn, { label: "リーダー", onClick: () => set({ selectedTeam: team, userRole: "leader", screen: "team_leader" }) }),
+              React.createElement(RoleBtn, { label: "リーダー", onClick: () => set({ selectedTeam: team, userRole: "leader", screen: "team_leader", qtyQuick: { date: "", vals: {}, other: false } }) }),
               React.createElement(RoleBtn, { label: "メンバー", onClick: () => set({ selectedTeam: team, userRole: "member", screen: "member_entry", memberForm: { memberId: "", partId: "", hours: "", other: "", otherOn: false, date: today() } }) })
             )
           );
@@ -2350,45 +2427,70 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
   }
 
   if (ui.screen === "team_leader") {
-    const myOpen = teamParts;
+    const myOpen = sortByDeadline(teamParts); // 納期の近い順
     const myDone = partSummary.filter((p) => p.assignee === ui.selectedTeam && p.assigneeType === "team" && p.closedAt);
-    const qf = ui.qtyForm;
-    const qfReady = qf.partId && qf.qty;
     const qtyRecent = qtyRecentOf(data.qtyRecords, data.parts, ui.selectedTeam, today()); // 最近の入力（訂正用）
+    const qq = ui.qtyQuick;
+    const todayStr = today();
+    const yesterdayStr = addDaysStr(todayStr, -1);
+    const qqDate = qq.date || todayStr; // 記録する日
+    const qqCount = qtyQuickRows(qq.vals, myOpen).length;
+    const qqDisabled = qqCount === 0 || qtySending || saving;
+    // 「今日」「昨日」のボタン（選んでいる方を塗りつぶす）
+    const dayBtn = (label, ds) => React.createElement("button", {
+      style: { minHeight: 44, borderRadius: 22, padding: "0 14px", fontSize: 13, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", border: "1px solid var(--iquta)", background: qqDate === ds ? "var(--iquta)" : "#fff", color: qqDate === ds ? "#fff" : "var(--iquta-d)" },
+      "aria-pressed": qqDate === ds,
+      // 「今日」は "" にして、記録する時点の今日を使う
+      onClick: () => setQQ({ date: ds === todayStr ? "" : ds, other: false })
+    }, label + " " + fmtMD(ds));
     return React.createElement(Shell, null,
       React.createElement(Header, { title: ui.selectedTeam + "　リーダー", back: () => set({ screen: "home", qtyFixDlg: null }) }),
       React.createElement(Body, null,
-        React.createElement("div", { style: st.card },
-          React.createElement("div", { style: { fontSize: 13, fontWeight: 700, marginBottom: 12, color: "var(--iquta)" } }, "今日の完成枚数を入力"),
-          React.createElement(FormRow, { label: "品番を選ぶ" },
-            myOpen.length === 0
-              ? React.createElement("div", { style: { color: "#bbb", fontSize: 13 } }, "進行中の品番がありません")
-              : React.createElement("select", { style: st.input, value: qf.partId, onChange: (e) => setQF({ partId: e.target.value }) },
-                  React.createElement("option", { value: "" }, "選択してください"),
-                  myOpen.map((p) => React.createElement("option", { key: p.id, value: p.id }, p.partNo + (p.partName ? " (" + p.partName + ")" : "")))
-                )
-          ),
-          React.createElement(FormRow, { label: "完成枚数" }, React.createElement("input", { style: st.input, type: "number", placeholder: "例: 10", min: "0", value: qf.qty, onChange: (e) => setQF({ qty: e.target.value }) })),
-          React.createElement(FormRow, { label: "日付" }, React.createElement("input", { style: st.input, type: "date", value: qf.date, onChange: (e) => setQF({ date: e.target.value }) })),
-          React.createElement("button", { style: Object.assign({}, st.primaryBtn, { opacity: qfReady ? 1 : 0.35 }), disabled: !qfReady, onClick: addQtyRecord }, "記録する")
+        React.createElement("div", { style: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 } },
+          React.createElement("div", { style: { fontSize: 14, fontWeight: 700, marginRight: "auto" } }, "完成枚数を入力"),
+          dayBtn("今日", todayStr),
+          dayBtn("昨日", yesterdayStr)
         ),
+        qqDate !== todayStr && qqDate !== yesterdayStr && React.createElement("div", { style: { fontSize: 13, fontWeight: 700, color: "var(--iquta-d)", marginTop: 4 } }, "記録日: " + fmtMD(qqDate)),
+        // さかのぼって入力するときの日付欄（明日以降は選べない）
+        React.createElement("div", { style: { textAlign: "right", marginBottom: 8 } },
+          React.createElement("button", { style: Object.assign({}, st.detailLink, { fontSize: 12, padding: "8px 0 4px 12px" }), onClick: () => setQQ({ other: !qq.other }) }, "ほかの日"),
+          qq.other && React.createElement("input", { style: Object.assign({}, st.input, { minHeight: 44, marginTop: 4 }), type: "date", max: todayStr, value: qqDate, "aria-label": "記録日", onChange: (e) => { const v = e.target.value; if (!isFutureDate(v)) setQQ({ date: v === todayStr ? "" : v }); } }) // 今日を選んだら ""（＝記録時点の今日）に戻す
+        ),
+        // 進行中の品番：行ごとに枚数を入れて、下のボタンでまとめて記録する
+        myOpen.map((p) => React.createElement(QtyQuickRow, {
+          key: p.id, p,
+          val: qq.vals[p.id] || "",
+          hint: qtyHintOf(p, data.koteiSheets, data.koteiRecords, p.completedQty),
+          onChange: (v) => setQQ({ vals: Object.assign({}, qq.vals, { [p.id]: v }) }),
+          onDetail: () => set({ activePartId: p.id, screen: "part_detail", prevScreen: "team_leader" }),
+          onClose: (closeDate) => submitClose(p.id, closeDate)
+        })),
+        myOpen.length === 0 && React.createElement(Empty, null, "進行中の品番はありません"),
         // 最近の入力。入れた内容がその場で見え、間違いは行を押して直せる
-        React.createElement("div", { style: st.card },
+        React.createElement("div", { style: Object.assign({}, st.card, { marginTop: 18 }) },
           React.createElement("div", { style: { fontSize: 13, fontWeight: 700, color: "var(--iquta)" } }, "最近の入力（" + QTY_RECENT_DAYS + "日分）"),
           React.createElement("div", { style: { fontSize: 11, color: "#888", margin: "4px 0 8px" } }, "間違えたときは行を押して直せます"),
           qtyRecent.length === 0
             ? React.createElement("div", { style: { color: "#bbb", fontSize: 13, padding: "8px 0" } }, "この" + QTY_RECENT_DAYS + "日間の入力はありません")
             : qtyRecent.map((r) => qtyRowEl(r, true))
         ),
-        React.createElement(SectionLabel, null, "進行中の品番"),
-        myOpen.length === 0 && React.createElement(Empty, null, "進行中の品番はありません"),
-        myOpen.map((p) => React.createElement(PartCard, { key: p.id, p, onDetail: () => set({ activePartId: p.id, screen: "part_detail", prevScreen: "team_leader" }), onClose: (closeDate) => submitClose(p.id, closeDate) })),
         React.createElement(SectionLabel, null, "完了済み"),
         myDone.length === 0 && React.createElement(Empty, null, "完了済みの品番はありません"),
-        myDone.map((p) => React.createElement(PartCard, { key: p.id, p, done: true, onDetail: () => set({ activePartId: p.id, screen: "part_detail", prevScreen: "team_leader" }), onReopen: () => reopenPart(p.id) }))
+        myDone.map((p) => React.createElement(PartCard, { key: p.id, p, done: true, onDetail: () => set({ activePartId: p.id, screen: "part_detail", prevScreen: "team_leader" }), onReopen: () => reopenPart(p.id) })),
+        // 下の固定ボタンに最後の行が隠れないための余白
+        React.createElement("div", { style: { height: 96 } })
+      ),
+      // 画面下に固定する「まとめて記録する」
+      React.createElement("div", { style: { position: "fixed", left: 0, right: 0, bottom: 0, maxWidth: st.root.maxWidth, margin: "0 auto", boxSizing: "border-box", background: "#fff", borderTop: "1px solid var(--line)", padding: "12px 16px 20px", zIndex: 20 } },
+        React.createElement("button", {
+          style: Object.assign({}, st.primaryBtn, { marginTop: 0, minHeight: 56, borderRadius: 12, fontSize: 17 }, qqDisabled ? { background: "#dfe6f5", color: "#414b5e", cursor: "default" } : {}),
+          disabled: qqDisabled,
+          onClick: saveQtyQuick
+        }, qtySending ? "記録しています…" : qqCount > 0 ? "まとめて記録する（" + qqCount + "件）" : "枚数を入れてください")
       ),
       qtyFixDlgEl(),
-        React.createElement(SI)
+      React.createElement(SI, { bottom: 100 })
     );
   }
 
@@ -5997,6 +6099,57 @@ function DashCard(p) {
     item.qtyProgress !== null && React.createElement("div", { style: { marginTop: 8 } },
       React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 11, color: "#aaa", marginBottom: 3 } }, React.createElement("span", null, "完成 " + item.completedQty + "枚 / " + item.qty + "枚"), React.createElement("span", { style: { color: c, fontWeight: 700 } }, "残り " + item.remainQty + "枚")),
       React.createElement(ProgressBar, { value: item.qtyProgress, color: c })
+    )
+  );
+}
+// リーダー画面の進行中の品番1件。残り枚数を見ながら、その行で完成枚数を入れる。
+// props: p（集計つきの品番）, val（入力中の文字列）, hint（目安の枚数。0なら出さない）, onChange(v), onDetail, onClose(closeDate)
+function QtyQuickRow(props) {
+  const part = props.p;
+  const val = props.val;
+  // 「完了にする」の完了日（空=今日）。行ごとに持つ
+  const [closeDate, setCloseDate] = useState("");
+  const row = qtyQuickRows({ [part.id]: val }, [part])[0]; // 記録対象になる入力だけ
+  const over = !!row && row.qty > part.remainQty;
+  const pickBtn = { minHeight: 44, borderRadius: 8, padding: "0 12px", fontSize: 13, fontWeight: 700, cursor: "pointer" };
+  return React.createElement("div", { style: Object.assign({}, st.leaderCard, { padding: 14, border: "1px solid var(--line)", display: "flex", flexDirection: "column", gap: 10 }) },
+    // 1段目：品番・品名／納期・詳細
+    React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 8 } },
+      React.createElement("div", { style: Object.assign({}, st.partNoText, { fontSize: 17, minWidth: 0, overflowWrap: "anywhere" }) }, part.partNo, part.partName && React.createElement("span", { style: { fontSize: 13, color: "var(--soft)", fontWeight: 400, marginLeft: 6 } }, part.partName)),
+      React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 10, marginLeft: "auto" } },
+        part.deadline && React.createElement("span", { style: { fontSize: 13, fontWeight: 700, whiteSpace: "nowrap", color: part.remainDays <= 3 ? "#c00" : part.remainDays <= 7 ? "#c25000" : "var(--soft)" } },
+          "納期 " + fmtMD(part.deadline) + (part.remainDays >= 0 ? "（あと" + part.remainDays + "日）" : "（" + (-part.remainDays) + "日超過）")),
+        React.createElement("button", { style: Object.assign({}, st.detailLink, { padding: "4px 0 4px 4px" }), onClick: props.onDetail }, "詳細 ›")
+      )
+    ),
+    // 2段目：残り／枚数欄
+    React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 8 } },
+      React.createElement("div", null,
+        React.createElement("div", { style: { fontSize: 12, color: "var(--soft)" } }, "残り"),
+        React.createElement("b", { style: { fontSize: 22 } }, part.remainQty),
+        React.createElement("span", { style: { fontSize: 13, color: "var(--soft)" } }, "枚 / 全" + (part.qty || 0) + "枚")
+      ),
+      React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 6 } },
+        React.createElement("input", {
+          style: { width: 96, minHeight: 52, boxSizing: "border-box", border: "2px solid " + (over ? "var(--aka)" : val !== "" ? "var(--iquta)" : "#c9d4ee"), borderRadius: 8, padding: "6px 8px", fontSize: 22, fontWeight: 700, textAlign: "center", color: "var(--ink)", background: "#fff", outline: "none" },
+          type: "number", inputMode: "numeric", min: "1", placeholder: "枚数", value: val, "aria-label": part.partNo + " の完成枚数",
+          onChange: (e) => props.onChange(e.target.value)
+        }),
+        React.createElement("span", { style: { fontSize: 13, color: "var(--soft)" } }, "枚")
+      )
+    ),
+    // 超過は知らせるだけ（予備や追加で受注数より多く作ることがある）
+    over && React.createElement("div", { style: { fontSize: 13, fontWeight: 700, color: "var(--aka)" } }, "残りは" + part.remainQty + "枚です。このままでも記録できます"),
+    // 3段目：枚数欄に入れるだけのボタン（記録はしない）。目安は確定値ではないので点線
+    (part.remainQty >= 1 || props.hint >= 1) && React.createElement("div", { style: { display: "flex", flexWrap: "wrap", gap: 8 } },
+      part.remainQty >= 1 && React.createElement("button", { style: Object.assign({}, pickBtn, { background: "var(--iquta-bg)", color: "var(--iquta-d)", border: "1px solid var(--line)" }), onClick: () => props.onChange(String(part.remainQty)) }, "残り全部（" + part.remainQty + "）"),
+      props.hint >= 1 && React.createElement("button", { style: Object.assign({}, pickBtn, { background: "#fff", color: "var(--ink)", border: "1px dashed var(--soft)" }), onClick: () => props.onChange(String(props.hint)) },
+        "目安 " + props.hint + "枚", React.createElement("span", { style: { color: "var(--soft)", fontWeight: 400 } }, "（最終工程まで済み）"))
+    ),
+    // 残り0の行だけ完了にできる（残りがあるときは品番詳細から）
+    part.remainQty === 0 && React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8 } },
+      React.createElement("input", { style: Object.assign({}, st.input, { width: 150, flex: "0 0 auto", minHeight: 44, fontSize: 14, padding: "8px 10px" }), type: "date", max: today(), value: closeDate || today(), onChange: (e) => setCloseDate(e.target.value), "aria-label": "完了日" }),
+      React.createElement("button", { style: Object.assign({}, st.closeBtn, { flex: 1, minHeight: 44 }), onClick: () => { if (props.onClose(closeDate)) setCloseDate(""); } }, "この品番を完了にする")
     )
   );
 }
