@@ -54,13 +54,14 @@ const EMPTY_DATA = {
 // 会社カレンダー: 年をキー、休業日(YYYY-MM-DD)の配列を値とする。判定は「一覧にあるか」だけで、
 // 曜日・祝日のルール判定はしない（稼働土曜が年24日あり、ルール化は破綻するため）。
 // 2026年の初期データは実カレンダーxlsxの緑塗りセルから抽出した101日。
-// 11/3(文化の日)は稼働日で正しい。12月後半〜年末年始は未確定のため稼働扱いのまま
-// （確定後に設定画面から休業に切り替える運用）。
+// 11/3(文化の日)は稼働日で正しい。2026年末の休業(12/27〜31)は2027年カレンダーxlsxに載っていた分を追加した。
+// 2027年も同じく実カレンダーxlsxの緑塗りセルから抽出した100日（稼働土曜23日、11/23(勤労感謝の日)と12/26(日)は塗りなしのため稼働扱い）。
 const COMPANY_CALENDAR_DEFAULTS = {
-  "2026": ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04", "2026-01-11", "2026-01-12", "2026-01-18", "2026-01-24", "2026-01-25", "2026-02-01", "2026-02-07", "2026-02-08", "2026-02-11", "2026-02-15", "2026-02-22", "2026-02-23", "2026-03-01", "2026-03-07", "2026-03-08", "2026-03-15", "2026-03-20", "2026-03-21", "2026-03-22", "2026-03-29", "2026-04-04", "2026-04-05", "2026-04-11", "2026-04-12", "2026-04-18", "2026-04-19", "2026-04-25", "2026-04-26", "2026-04-29", "2026-05-02", "2026-05-03", "2026-05-04", "2026-05-05", "2026-05-06", "2026-05-10", "2026-05-16", "2026-05-17", "2026-05-24", "2026-05-30", "2026-05-31", "2026-06-07", "2026-06-13", "2026-06-14", "2026-06-21", "2026-06-27", "2026-06-28", "2026-07-05", "2026-07-12", "2026-07-18", "2026-07-19", "2026-07-20", "2026-07-26", "2026-08-02", "2026-08-09", "2026-08-10", "2026-08-11", "2026-08-12", "2026-08-13", "2026-08-14", "2026-08-15", "2026-08-16", "2026-08-23", "2026-08-30", "2026-09-05", "2026-09-06", "2026-09-13", "2026-09-19", "2026-09-20", "2026-09-21", "2026-09-22", "2026-09-23", "2026-09-27", "2026-10-03", "2026-10-04", "2026-10-10", "2026-10-11", "2026-10-12", "2026-10-17", "2026-10-18", "2026-10-24", "2026-10-25", "2026-10-31", "2026-11-01", "2026-11-02", "2026-11-07", "2026-11-08", "2026-11-14", "2026-11-15", "2026-11-21", "2026-11-22", "2026-11-23", "2026-11-28", "2026-11-29", "2026-12-06", "2026-12-12", "2026-12-13", "2026-12-20"],
+  "2026": ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04", "2026-01-11", "2026-01-12", "2026-01-18", "2026-01-24", "2026-01-25", "2026-02-01", "2026-02-07", "2026-02-08", "2026-02-11", "2026-02-15", "2026-02-22", "2026-02-23", "2026-03-01", "2026-03-07", "2026-03-08", "2026-03-15", "2026-03-20", "2026-03-21", "2026-03-22", "2026-03-29", "2026-04-04", "2026-04-05", "2026-04-11", "2026-04-12", "2026-04-18", "2026-04-19", "2026-04-25", "2026-04-26", "2026-04-29", "2026-05-02", "2026-05-03", "2026-05-04", "2026-05-05", "2026-05-06", "2026-05-10", "2026-05-16", "2026-05-17", "2026-05-24", "2026-05-30", "2026-05-31", "2026-06-07", "2026-06-13", "2026-06-14", "2026-06-21", "2026-06-27", "2026-06-28", "2026-07-05", "2026-07-12", "2026-07-18", "2026-07-19", "2026-07-20", "2026-07-26", "2026-08-02", "2026-08-09", "2026-08-10", "2026-08-11", "2026-08-12", "2026-08-13", "2026-08-14", "2026-08-15", "2026-08-16", "2026-08-23", "2026-08-30", "2026-09-05", "2026-09-06", "2026-09-13", "2026-09-19", "2026-09-20", "2026-09-21", "2026-09-22", "2026-09-23", "2026-09-27", "2026-10-03", "2026-10-04", "2026-10-10", "2026-10-11", "2026-10-12", "2026-10-17", "2026-10-18", "2026-10-24", "2026-10-25", "2026-10-31", "2026-11-01", "2026-11-02", "2026-11-07", "2026-11-08", "2026-11-14", "2026-11-15", "2026-11-21", "2026-11-22", "2026-11-23", "2026-11-28", "2026-11-29", "2026-12-06", "2026-12-12", "2026-12-13", "2026-12-20", "2026-12-27", "2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31"],
+  "2027": ["2027-01-01", "2027-01-02", "2027-01-03", "2027-01-10", "2027-01-11", "2027-01-17", "2027-01-23", "2027-01-24", "2027-01-31", "2027-02-06", "2027-02-07", "2027-02-11", "2027-02-14", "2027-02-21", "2027-02-23", "2027-02-28", "2027-03-06", "2027-03-07", "2027-03-14", "2027-03-20", "2027-03-21", "2027-03-22", "2027-03-28", "2027-04-03", "2027-04-04", "2027-04-10", "2027-04-11", "2027-04-17", "2027-04-18", "2027-04-24", "2027-04-25", "2027-04-29", "2027-04-30", "2027-05-01", "2027-05-02", "2027-05-03", "2027-05-04", "2027-05-05", "2027-05-09", "2027-05-15", "2027-05-16", "2027-05-22", "2027-05-23", "2027-05-29", "2027-05-30", "2027-06-06", "2027-06-12", "2027-06-13", "2027-06-20", "2027-06-26", "2027-06-27", "2027-07-04", "2027-07-11", "2027-07-17", "2027-07-18", "2027-07-19", "2027-07-25", "2027-07-31", "2027-08-01", "2027-08-08", "2027-08-11", "2027-08-12", "2027-08-13", "2027-08-14", "2027-08-15", "2027-08-16", "2027-08-22", "2027-08-29", "2027-09-04", "2027-09-05", "2027-09-12", "2027-09-18", "2027-09-19", "2027-09-20", "2027-09-23", "2027-09-26", "2027-10-02", "2027-10-03", "2027-10-09", "2027-10-10", "2027-10-11", "2027-10-16", "2027-10-17", "2027-10-23", "2027-10-24", "2027-10-30", "2027-10-31", "2027-11-03", "2027-11-06", "2027-11-07", "2027-11-14", "2027-11-20", "2027-11-21", "2027-11-22", "2027-11-27", "2027-11-28", "2027-12-05", "2027-12-11", "2027-12-12", "2027-12-19"],
 };
 // 保存済みカレンダー（data.companyCalendar）に内蔵初期値を下敷きとして重ねる。
-// 保存済みの年は保存値が優先。未保存でも2026年分は動く。
+// 保存済みの年は保存値が優先。未保存でも内蔵の 2026・2027 年分は動く。
 function effectiveCalendar(data) {
   const cal = (data && data.companyCalendar && typeof data.companyCalendar === "object") ? data.companyCalendar : {};
   return Object.assign({}, COMPANY_CALENDAR_DEFAULTS, cal);
@@ -78,6 +79,7 @@ function addDaysStr(dateStr, n) {
 }
 // 開始日から「稼働日数」ぶん進めた完了予定日（開始日が稼働日なら1日目と数える）。
 // 完了予定日は保存しない: 真実は開始日+稼働日数+会社カレンダーだけ（カレンダー修正で全バーが自動追随）。
+// アプリ本体では使わなくなった（作業日方式へ移行）。旧データの展開 expandLegacySched とテストが使うので残す
 function calcEndDate(startStr, workDays, companyCalendar) {
   let cur = startStr, counted = 0, guard = 0;
   while (guard++ < 200) {
@@ -87,8 +89,125 @@ function calcEndDate(startStr, workDays, companyCalendar) {
   }
   return cur;
 }
-// バー配色はモック準拠: 通常=青 / 完了=緑 / 納期超過かつ未完了=赤 / 休業列=グレー
-const GANTT_BLUE = "#2b5ce6", GANTT_GREEN = "#1e8e3e", GANTT_RED = "#d93025", GANTT_OFF = "#eceef3";
+// ── 生産スケジュール（作業日を選ぶ方式）の共通ロジック ─────────────
+// すべて純粋関数（tests/schedCalc.test.js の対象）。
+// 予定・進捗は保存しない。常に計算で出す。集計・売上には使わない
+// 納期の稼働日7日前を目標完了日にする（社長決定 2026-12-31）
+const SCHED_TARGET_BACK_DAYS = 7;
+// チームの同じ日の作業品番がこの数以上なら注意色にする
+const SCHED_LOAD_WARN = 3;
+
+// 旧方式（開始日＋稼働日数）を作業日の配列にする。sched が無い品番の表示用（保存はしない）
+function expandLegacySched(ganttStart, ganttDays, cal) {
+  if (!ganttStart) return [];
+  const n = parseInt(ganttDays, 10);
+  if (!(n > 0)) return [ganttStart];
+  const days = [];
+  let cur = ganttStart, guard = 0;
+  // calcEndDate と同じ数え方（休業日は飛ばす・上限200日）
+  while (guard++ < 200 && days.length < n) {
+    if (isWorkday(cur, cal)) days.push(cur);
+    cur = addDaysStr(cur, 1);
+  }
+  return days;
+}
+// 基準日から稼働日を n 日さかのぼった日。基準日自身は数えない。休業日は飛ばす（上限400日）
+function workdaysBack(dateStr, n, cal) {
+  let cur = dateStr, counted = 0, guard = 0;
+  while (counted < n && guard++ < 400) {
+    cur = addDaysStr(cur, -1);
+    if (isWorkday(cur, cal)) counted++;
+  }
+  return cur;
+}
+// 品番の目標完了日。sched.target があればそれ、無ければ納期の稼働日7日前。納期が無ければ null
+function schedTargetOf(part, cal) {
+  if (part.sched && part.sched.target) return part.sched.target;
+  return part.deadline ? workdaysBack(part.deadline, SCHED_TARGET_BACK_DAYS, cal) : null;
+}
+// 品番の作業日（重複なし・昇順の写し）。sched が無い品番は旧データから展開する
+function schedDaysOf(part, cal) {
+  if (part.sched && Array.isArray(part.sched.days)) {
+    return part.sched.days.filter((d, i, a) => d && a.indexOf(d) === i).sort();
+  }
+  return expandLegacySched(part.ganttStart, part.ganttDays, cal);
+}
+// 1日目標枚数（チームで1日に作る枚数）。sched.perDay ＞ 工程表の targetPerDay の順。どちらも無ければ null
+function schedPerDayOf(part, koteiSheets) {
+  const own = Number(part.sched && part.sched.perDay);
+  if (own > 0) return { value: own, source: "sched" };
+  const sheet = (koteiSheets || []).find((s) => s.partId === part.id);
+  const kv = Number(sheet && sheet.targetPerDay);
+  if (kv > 0) return { value: kv, source: "kotei" };
+  return { value: null, source: null };
+}
+// 必要日数 = 受注数 ÷ 1日目標（切り上げ）。どちらかが1未満・数値でないなら null
+function schedNeedDays(qty, perDay) {
+  const q = Number(qty), d = Number(perDay);
+  if (!(q >= 1) || !(d >= 1)) return null;
+  return Math.ceil(q / d);
+}
+// 目標完了日を最終日として、稼働日を needDays 日ぶんさかのぼって提案する。
+// 最初の日が fromDate（今日）より前になるときは fromDate から前進して取り直し、
+// 目標を超えた稼働日数を late に入れる（late が1以上なら「このままだと目標に間に合わない」）
+function schedPropose(target, needDays, cal, fromDate) {
+  if (!target || !(needDays >= 1)) return { days: [], late: 0 };
+  const days = [];
+  let cur = target, guard = 0;
+  while (guard++ < 400 && days.length < needDays) {
+    if (isWorkday(cur, cal)) days.unshift(cur);
+    cur = addDaysStr(cur, -1);
+  }
+  if (!fromDate || !days.length || days[0] >= fromDate) return { days: days, late: 0 };
+  const fwd = [];
+  cur = fromDate; guard = 0;
+  while (guard++ < 400 && fwd.length < needDays) {
+    if (isWorkday(cur, cal)) fwd.push(cur);
+    cur = addDaysStr(cur, 1);
+  }
+  return { days: fwd, late: fwd.filter((d) => d > target).length };
+}
+// 作業日ごとの予定枚数。受注数を日数で均等に割り、余りは前の日から1枚ずつ足す
+function schedPlanQty(qty, days) {
+  const plan = {};
+  const q = Number(qty);
+  if (!(q > 0) || !days || !days.length) return plan;
+  const sorted = days.slice().sort();
+  const base = Math.floor(q / sorted.length);
+  const rest = q - base * sorted.length;
+  sorted.forEach((d, i) => { plan[d] = base + (i < rest ? 1 : 0); });
+  return plan;
+}
+// 今日までの予定累計と完成枚数を比べる。status は none / done / behind / ok（先行も ok）。
+// cal を渡すと目標完了日の自動計算もする。省略時は手で指定した目標だけを返す
+function schedProgress(part, days, planQty, completedQty, todayStr, cal) {
+  const list = days || [];
+  const done = Number(completedQty) || 0;
+  const qty = Number(part.qty) || 0;
+  let planned = 0;
+  list.forEach((d) => { if (d <= todayStr) planned += (planQty && planQty[d]) || 0; });
+  const diff = done - planned;
+  let status = "ok";
+  if (!list.length) status = "none";
+  else if (qty > 0 && done >= qty) status = "done";
+  else if (diff < 0) status = "behind";
+  const lastDay = list.length ? list.slice().sort()[list.length - 1] : null;
+  const target = cal ? schedTargetOf(part, cal) : ((part.sched && part.sched.target) || null);
+  return { planned: planned, done: done, diff: diff, status: status, lastDay: lastDay, target: target };
+}
+// その月の各日に、チームが作業予定の品番数。monthStr は "YYYY-MM"、daysOfFn は品番の作業日を返す関数
+function teamLoadByDay(parts, team, monthStr, daysOfFn) {
+  const load = {};
+  parts.forEach((p) => {
+    if (p.assigneeType === "outsource" || p.assignee !== team) return;
+    daysOfFn(p).forEach((d) => {
+      if (d.indexOf(monthStr) === 0) load[d] = (load[d] || 0) + 1;
+    });
+  });
+  return load;
+}
+// ガントの配色: 完了=緑 / 納期=赤 / 休業列=グレー（作業日のマスは iquta 青の CSS 変数を使う）
+const GANTT_GREEN = "#1e8e3e", GANTT_RED = "#d93025", GANTT_OFF = "#eceef3";
 
 // 指示枚数（色 × サイズ）: 品番マスターが唯一の情報源。裁断報告書・工程分析表はここを引く。
 // 形は koteiSheet の colors と揃える（counts は sizes と位置で対応）。
@@ -172,7 +291,9 @@ const INIT_UI = {
   msFrom: daysAgo(6), msTo: today(), msSort: "rate", // 成績表（管理者向け）
   mtMemberId: null, // 個人推移画面の対象メンバー
   ganttMonth: null, // 生産スケジュール（ガント）の表示月 YYYY-MM
-  ganttEditId: null, ganttForm: null, // ガントの編集ポップアップ（{start, days, team}）
+  ganttTeam: null, // ガントの絞り込みチーム。null = 全チーム（社長用）
+  ganttLock: false, // true のときは ganttTeam 以外の品番を編集できない（リーダーから入ったとき）
+  schedEdit: null, // スケジュール編集画面 { partId, month, target, perDay, days: {date: true}, back }
   ganttDlDate: null, // 納期行バッジで選択中の日（YYYY-MM-DD）。null=ポップオーバー非表示
   ccalMonth: null, // 会社カレンダー設定の表示月 YYYY-MM
   kbMode: "month", kbSearch: "", kbOpen: null, // 完了ボックス（表示切替・検索・グループ開閉。null=先頭のみ開く）
@@ -956,6 +1077,36 @@ function App() {
     gasFn().catch((e) => { console.error(e); setSaveError(true); }).finally(() => setSaving(false));
   }
 
+  // スケジュール編集画面を開く。back は戻り先の画面（"gantt" | "part_detail" | "edit_part"）
+  function openSchedEdit(part, back) {
+    const cal = effectiveCalendar(data);
+    const days = {};
+    schedDaysOf(part, cal).forEach((d) => { days[d] = true; });
+    set({
+      screen: "sched_edit",
+      schedEdit: {
+        partId: part.id,
+        month: (schedTargetOf(part, cal) || today()).slice(0, 7),
+        target: part.sched ? (part.sched.target || "") : "",
+        perDay: part.sched && part.sched.perDay ? String(part.sched.perDay) : "",
+        days: days,
+        team: "", // 担当チーム（未割当の品番だけ、この画面で選べる）
+        back: back || "gantt",
+      },
+    });
+  }
+
+  // 品番の sched を更新して1件保存する。patch には作業日 days も含めて渡す（重複除去・昇順にして保存）
+  // extra は sched と一緒に更新する品番の項目（担当チームなど）。保存は1回にまとめる
+  function saveSched(partId, patch, extra) {
+    const part = data.parts.find((p) => p.id === partId);
+    if (!part) return;
+    const sched = Object.assign({ target: null, perDay: null, days: [], updatedAt: "" }, part.sched, patch, { updatedAt: today() });
+    sched.days = (sched.days || []).filter((d, i, a) => d && a.indexOf(d) === i).sort();
+    const updatedPart = Object.assign({}, part, extra, { sched: sched });
+    applyLocal({ parts: data.parts.map((p) => p.id === partId ? updatedPart : p) }, () => gasUpdatePart(updatedPart));
+  }
+
   const allSummary = useMemo(() => data.parts.map((part) => {
     const recs = data.records.filter((r) => r.partId === part.id);
     const totalHours = recs.reduce((a, r) => a + r.hours, 0);
@@ -1051,9 +1202,6 @@ function App() {
       vendorPrice: isOut ? (parseFloat(f.vendorPrice) || 0) : 0,
       workMonth: f.workMonth || null, brandId: f.brandId || null,
       plan: normPlan(f.plan),
-      // ガント: 開始日+稼働日数のみ保存。完了予定日は保存しない（常に計算で導出）
-      ganttStart: f.ganttStart || null,
-      ganttDays: (parseInt(f.ganttDays, 10) > 0) ? parseInt(f.ganttDays, 10) : null,
       // MQ分析用の変動費3項目（品番の総額・円。未入力=0）。プリーツ加工賃(pleatsPrice)とは別枠
       vMaterial: parseFloat(f.vMaterial) || 0, vOutsource: parseFloat(f.vOutsource) || 0, vShipping: parseFloat(f.vShipping) || 0,
     });
@@ -1166,39 +1314,11 @@ function App() {
   }
 
   function startEdit(part) {
-    set({ editPartForm: { id: part.id, partName: part.partName || "", unitPrice: part.unitPrice || "", pleatsPrice: part.pleatsPrice || "", qty: part.qty || "", estMinPerUnit: part.estMinPerUnit || "", deadline: part.deadline || "", status: part.status || "未着手", note: part.note || "", sellPrice: part.sellPrice || "", vendorPrice: part.vendorPrice || "", assigneeType: part.assigneeType || "team", workMonth: part.workMonth || "", brandId: part.brandId || "", plan: normPlan(part.plan), ganttStart: part.ganttStart || "", ganttDays: part.ganttDays || "",
+    set({ editPartForm: { id: part.id, partName: part.partName || "", unitPrice: part.unitPrice || "", pleatsPrice: part.pleatsPrice || "", qty: part.qty || "", estMinPerUnit: part.estMinPerUnit || "", deadline: part.deadline || "", status: part.status || "未着手", note: part.note || "", sellPrice: part.sellPrice || "", vendorPrice: part.vendorPrice || "", assigneeType: part.assigneeType || "team", workMonth: part.workMonth || "", brandId: part.brandId || "", plan: normPlan(part.plan),
       // MQ分析用の変動費3項目（品番の総額・円。未入力=0）
       vMaterial: part.vMaterial || "", vOutsource: part.vOutsource || "", vShipping: part.vShipping || "",
       // 完了日の修正用。isClosed は「フォームを開いた時点で完了済みか」（入力欄を空にしても欄が消えないよう値とは別に持つ）
       isClosed: !!part.closedAt, closedAt: part.closedAt || "" }, screen: "edit_part" });
-  }
-
-  // ── ガント編集ポップアップ（開始日+稼働日数+担当チームの3つだけ）──
-  function openGanttModal(part) {
-    set({
-      ganttEditId: part.id,
-      ganttForm: {
-        start: part.ganttStart || "",
-        days: part.ganttDays || 5,
-        team: (part.assigneeType === "team" && TEAMS.indexOf(part.assignee) >= 0) ? part.assignee : TEAMS[0],
-      },
-    });
-  }
-  function closeGanttModal() { set({ ganttEditId: null, ganttForm: null }); }
-  function saveGanttForm() {
-    const f = ui.ganttForm;
-    const part = data.parts.find((p) => p.id === ui.ganttEditId);
-    if (!f || !part) return;
-    const n = parseInt(f.days, 10);
-    // 開始日を空にすると未配置トレイに戻る。完了予定日は保存しない（常に計算で導出）
-    const updatedPart = Object.assign({}, part, {
-      ganttStart: f.start || null,
-      ganttDays: (n && n > 0) ? n : null,
-      assignee: f.team,
-      assigneeType: "team",
-    });
-    applyLocal({ parts: data.parts.map((p) => p.id === part.id ? updatedPart : p) }, () => gasUpdatePart(updatedPart));
-    closeGanttModal();
   }
 
   function addRecord() {
@@ -1965,7 +2085,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
       React.createElement(Body, null,
         React.createElement(BigBtn, { label: "集計・仕事量管理", sub: "全体・チーム別の実績と予算", onClick: () => set({ screen: "summary" }) }),
         React.createElement(Spacer, { h: 8 }),
-        React.createElement(BigBtn, { label: "生産スケジュール", sub: "チーム×日付のガントチャートで納期・進捗・負荷を確認", onClick: () => set({ screen: "gantt", ganttMonth: today().slice(0, 7), ganttEditId: null, ganttForm: null, ganttDlDate: null }) }),
+        React.createElement(BigBtn, { label: "生産スケジュール", sub: "チーム×日付のガントチャートで納期・進捗・負荷を確認", onClick: () => set({ screen: "gantt", ganttMonth: today().slice(0, 7), ganttTeam: null, ganttLock: false, ganttDlDate: null }) }),
         React.createElement(Spacer, { h: 8 }),
         React.createElement(BigBtn, { label: "売上カレンダー", sub: "日ごとの完成売上を全体・チーム別で確認", onClick: () => set({ screen: "sales_calendar", salesMonth: today().slice(0, 7), salesTeam: "all" }) }),
         React.createElement(Spacer, { h: 8 }),
@@ -2160,14 +2280,20 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
             React.createElement("input", { style: Object.assign({}, st.input, { minHeight: 44 }), type: "date", max: today(), value: f.closedAt || "", onChange: (e) => setEP({ closedAt: e.target.value }) }),
             React.createElement("div", { style: { fontSize: 11, color: "var(--soft)", marginTop: 4, lineHeight: 1.5 } }, "完了分析・完了ボックスの月はこの日付で集計されます。進行中に戻すには品番詳細の「再開する」を使ってください")
           ),
-          !isOut && React.createElement("div", { style: { display: "flex", gap: 10 } },
-            React.createElement("div", { style: { flex: 1 } },
-              React.createElement(FormRow, { label: "スケジュール開始日（未設定=未配置）" }, React.createElement("input", { style: st.input, type: "date", value: f.ganttStart || "", onChange: (e) => setEP({ ganttStart: e.target.value }) }))
-            ),
-            React.createElement("div", { style: { flex: 1 } },
-              React.createElement(FormRow, { label: "稼働日数（休業日を除く）" }, React.createElement("input", { style: st.input, type: "number", min: "1", max: "60", value: f.ganttDays, onChange: (e) => setEP({ ganttDays: e.target.value }) }))
-            )
-          ),
+          // スケジュールは専用の編集画面で作業日を選ぶ（このフォームでは表示だけ）
+          !isOut && (() => {
+            const schedPart = data.parts.find((p) => p.id === f.id);
+            if (!schedPart || schedPart.kind === "sample") return null; // サンプルはスケジュール対象外
+            const days = schedDaysOf(schedPart, effectiveCalendar(data));
+            return React.createElement(FormRow, { label: "スケジュール" },
+              React.createElement("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" } },
+                React.createElement("div", { style: { fontSize: 14 } }, days.length
+                  ? "作業日 " + days.length + "日（" + fmtMD(days[0]) + "〜" + fmtMD(days[days.length - 1]) + "）"
+                  : "未設定"),
+                React.createElement("button", { style: Object.assign({}, st.ghostBtn, { minHeight: 44, padding: "0 14px" }), onClick: () => openSchedEdit(schedPart, "edit_part") }, "スケジュールを編集")
+              )
+            );
+          })(),
           !isOut && React.createElement("div", null,
             React.createElement(FormRow, { label: "製品単価（円）" }, React.createElement("input", { style: st.input, type: "number", value: f.unitPrice, onChange: (e) => setEP({ unitPrice: e.target.value }) })),
             React.createElement(FormRow, { label: "うちプリーツ加工賃（円・任意）" },
@@ -2234,6 +2360,22 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
           ),
           p.deadline && !p.closedAt && React.createElement("div", { style: { marginTop: 8, fontSize: 12, color: p.remainDays <= 3 ? "#c00" : "#888" } }, "納期まであと ", React.createElement("b", null, p.remainDays), " 日")
         ),
+        // 予定と進捗の1行。押すとスケジュール編集へ（サンプル・外注はスケジュール対象外）
+        !isOut && p.kind !== "sample" && (() => {
+          const cal = effectiveCalendar(data);
+          const days = schedDaysOf(p, cal);
+          const pr = schedProgress(p, days, schedPlanQty(p.qty, days), p.completedQty, today(), cal);
+          const behind = pr.status === "behind" && !p.closedAt; // 完了済みの品番には遅れを出さない
+          return React.createElement("button", {
+            style: { display: "flex", alignItems: "center", gap: 8, width: "100%", minHeight: 44, boxSizing: "border-box", textAlign: "left", background: "#fff", border: "1px solid var(--line)", borderRadius: 10, padding: "8px 12px", marginBottom: 16, cursor: "pointer", fontSize: 13, lineHeight: 1.6, color: behind ? "var(--aka)" : "var(--ink)", fontWeight: behind ? 700 : 400 },
+            onClick: () => openSchedEdit(p, "part_detail")
+          },
+            React.createElement("span", { style: { flex: 1, minWidth: 0 } }, days.length
+              ? "予定 " + fmtMD(days[0]) + "〜" + fmtMD(days[days.length - 1]) + " の " + days.length + "日　目標 " + (pr.target ? fmtMD(pr.target) : "—") + "　今日までの予定 " + pr.planned + "枚 / 完成 " + pr.done + "枚"
+              : "スケジュール未設定"),
+            React.createElement("span", { style: { color: "var(--faint)", flex: "none" } }, "›")
+          );
+        })(),
         p.qtyProgress !== null && React.createElement("div", { style: Object.assign({}, st.card, { marginBottom: 16 }) },
           React.createElement("div", { style: { display: "flex", justifyContent: "space-between", marginBottom: 6 } },
             React.createElement("span", { style: { fontSize: 13, fontWeight: 700 } }, "📦 完成枚数"),
@@ -2436,6 +2578,14 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     const qqDate = qq.date || todayStr; // 記録する日
     const qqCount = qtyQuickRows(qq.vals, myOpen).length;
     const qqDisabled = qqCount === 0 || qtySending || saving;
+    // 行に出す参考の予定枚数（今日ぶん・今日までの累計）。作業日が無い品番は出さない
+    const qqCal = effectiveCalendar(data);
+    const todayPlanOf = (p) => {
+      const days = schedDaysOf(p, qqCal);
+      if (!days.length) return null;
+      const plan = schedPlanQty(p.qty, days);
+      return { today: plan[todayStr] || 0, cum: schedProgress(p, days, plan, p.completedQty, todayStr).planned };
+    };
     // 「今日」「昨日」のボタン（選んでいる方を塗りつぶす）
     const dayBtn = (label, ds) => React.createElement("button", {
       style: { minHeight: 44, borderRadius: 22, padding: "0 14px", fontSize: 13, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", border: "1px solid var(--iquta)", background: qqDate === ds ? "var(--iquta)" : "#fff", color: qqDate === ds ? "#fff" : "var(--iquta-d)" },
@@ -2446,6 +2596,8 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     return React.createElement(Shell, null,
       React.createElement(Header, { title: ui.selectedTeam + "　リーダー", back: () => set({ screen: "home", qtyFixDlg: null }) }),
       React.createElement(Body, null,
+        // 自チームに絞った生産スケジュールへ（他チームは開けない）
+        React.createElement("button", { style: Object.assign({}, st.ghostBtn, { width: "100%", minHeight: 44, fontSize: 14, fontWeight: 700, color: "var(--iquta)", marginBottom: 12 }), onClick: () => set({ screen: "gantt", ganttTeam: ui.selectedTeam, ganttLock: true, ganttMonth: today().slice(0, 7), ganttDlDate: null }) }, "スケジュール"),
         React.createElement("div", { style: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 } },
           React.createElement("div", { style: { fontSize: 14, fontWeight: 700, marginRight: "auto" } }, "完成枚数を入力"),
           dayBtn("今日", todayStr),
@@ -2462,6 +2614,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
           key: p.id, p,
           val: qq.vals[p.id] || "",
           hint: qtyHintOf(p, data.koteiSheets, data.koteiRecords, p.completedQty),
+          todayPlan: todayPlanOf(p),
           onChange: (v) => setQQ({ vals: Object.assign({}, qq.vals, { [p.id]: v }) }),
           onDetail: () => set({ activePartId: p.id, screen: "part_detail", prevScreen: "team_leader" }),
           onClose: (closeDate) => submitClose(p.id, closeDate)
@@ -5248,9 +5401,170 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     );
   }
 
+  // ── スケジュール編集（作業日を日ごとに点灯・消灯して決める）──
+  // 編集中の値は ui.schedEdit に持ち、「保存する」を押すまで data は変えない
+  if (ui.screen === "sched_edit" && ui.schedEdit) {
+    const se = ui.schedEdit;
+    const part = allSummary.find((p) => p.id === se.partId);
+    // 品番が消えていたら（別の端末で削除など）ガントへ戻す
+    if (!part) { set({ screen: "gantt", schedEdit: null }); return null; }
+    const setSE = (patch) => setUi((p) => Object.assign({}, p, { schedEdit: Object.assign({}, p.schedEdit, patch) }));
+    // 戻り先が品番詳細・品番編集のときは activePartId / editPartForm がそのまま残っている
+    const goBack = () => set({ screen: se.back === "part_detail" || se.back === "edit_part" ? se.back : "gantt", schedEdit: null });
+    const cal = effectiveCalendar(data);
+    const todayStr = today();
+    const autoTarget = part.deadline ? workdaysBack(part.deadline, SCHED_TARGET_BACK_DAYS, cal) : null;
+    const target = se.target || autoTarget;
+    const koteiPer = schedPerDayOf({ id: part.id }, data.koteiSheets).value; // 工程表の値
+    // 手入力は切り捨てた整数が1以上のときだけ採用する（提案と保存で同じ値を使う）
+    const perNum = Math.floor(Number(se.perDay)) >= 1 ? Math.floor(Number(se.perDay)) : null;
+    const per = schedPerDayOf({ id: part.id, sched: { perDay: perNum } }, data.koteiSheets); // 実際に使う値
+    const needDays = schedNeedDays(part.qty, per.value);
+    const dayList = Object.keys(se.days).filter((d) => se.days[d]).sort();
+    const plan = schedPlanQty(part.qty, dayList);
+    const lastDay = dayList.length ? dayList[dayList.length - 1] : null;
+    const overPerDay = !!per.value && dayList.some((d) => plan[d] > per.value);
+    // 変更の有無は、画面を開いたときと同じ作り方の初期値と比べる
+    const initDays = schedDaysOf(part, cal);
+    const initTarget = (part.sched && part.sched.target) || "";
+    const initPer = Number(part.sched && part.sched.perDay) > 0 ? Number(part.sched.perDay) : null;
+    // 旧ポップアップにあった担当チームの選択を、未割当のときだけここに残す
+    const needTeam = part.assigneeType === "team" && TEAMS.indexOf(part.assignee) < 0;
+    const pickTeam = needTeam ? (se.team || "") : "";
+    const changed = !!pickTeam || se.target !== initTarget || perNum !== initPer || dayList.join() !== initDays.join();
+    const saveDisabled = !changed || saving;
+    const canPropose = !!target && !!needDays;
+    const propose = () => {
+      // 作業日が既にあるときは、1回目は注意を出すだけ。もう一度押すと置き換える
+      if (dayList.length && !se.confirmPropose) { setSE({ confirmPropose: true }); return; }
+      const res = schedPropose(target, needDays, cal, todayStr);
+      const days = {};
+      res.days.forEach((d) => { days[d] = true; });
+      setSE({ days: days, late: res.late, confirmPropose: false, month: (res.days[0] || todayStr).slice(0, 7) });
+    };
+    const toggleDay = (ds) => {
+      const days = Object.assign({}, se.days);
+      if (days[ds]) delete days[ds]; else days[ds] = true;
+      setSE({ days: days, late: 0, confirmPropose: false });
+    };
+    // 表示月
+    const eMonth = se.month || todayStr.slice(0, 7);
+    const ey = Number(eMonth.slice(0, 4)), em = Number(eMonth.slice(5, 7));
+    const eDim = new Date(ey, em, 0).getDate();
+    const prevM = em === 1 ? (ey - 1) + "-12" : ey + "-" + String(em - 1).padStart(2, "0");
+    const nextM = em === 12 ? (ey + 1) + "-01" : ey + "-" + String(em + 1).padStart(2, "0");
+    const dows = ["日", "月", "火", "水", "木", "金", "土"];
+    const cells = [];
+    for (let i = 0; i < new Date(ey, em - 1, 1).getDay(); i++) cells.push(React.createElement("div", { key: "b" + i }));
+    for (let d = 1; d <= eDim; d++) {
+      const ds = eMonth + "-" + String(d).padStart(2, "0");
+      const on = !!se.days[ds];
+      const off = !isWorkday(ds, cal);
+      // 休業日は押せない。ただし点灯済み（後から休業になった等）は消せるようにする
+      const locked = off && !on;
+      cells.push(React.createElement("button", {
+        key: ds, "aria-label": ds, "aria-pressed": on, disabled: locked,
+        onClick: () => toggleDay(ds),
+        style: { minHeight: 56, minWidth: 0, padding: "2px 0", boxSizing: "border-box", borderRadius: 8, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-start", cursor: locked ? "default" : "pointer", background: on ? "var(--iquta)" : off ? "var(--paper)" : "#fff", color: on ? "#fff" : off ? "var(--faint)" : "var(--ink)", border: ds === todayStr ? "2px solid var(--ink)" : "1px solid var(--line)" }
+      },
+        React.createElement("span", { style: { fontSize: 9, lineHeight: "11px", height: 11 } }, ds === target ? "▼" : ""),
+        React.createElement("span", { style: { fontSize: 14, fontWeight: 700 } }, d),
+        on && plan[ds] !== undefined && React.createElement("span", { style: { fontSize: 10 } }, plan[ds] + "枚"),
+        ds === part.deadline && React.createElement("span", { style: { fontSize: 9, fontWeight: 700, color: on ? "#fff" : "var(--aka)" } }, "納期")
+      ));
+    }
+    const note = { fontSize: 11, color: "var(--soft)", marginTop: 4, lineHeight: 1.5 };
+    const warn = { fontSize: 13, fontWeight: 700, color: "var(--aka)", marginTop: 6 };
+    const head = { fontSize: 12, fontWeight: 700, color: "var(--iquta)", marginBottom: 6 };
+    const subBtn = Object.assign({}, st.ghostBtn, { minHeight: 44, padding: "0 14px", fontSize: 13, color: "var(--ink)" });
+    const arrowBtn = Object.assign({}, st.ghostBtn, { minWidth: 44, minHeight: 44, fontSize: 18, color: "var(--iquta)" });
+    return React.createElement(Shell, null,
+      React.createElement(Header, { title: "スケジュール編集", back: goBack }),
+      React.createElement(Body, null,
+        // 基本情報（表示のみ）
+        React.createElement("div", { style: st.card },
+          React.createElement("div", { style: { fontSize: 17, fontWeight: 700, overflowWrap: "anywhere" } }, part.partNo, part.partName && React.createElement("span", { style: { fontSize: 13, color: "var(--soft)", fontWeight: 400, marginLeft: 6 } }, part.partName)),
+          needTeam && React.createElement("select", { style: Object.assign({}, st.input, { minHeight: 44, marginTop: 8 }), "aria-label": "担当チーム", value: pickTeam, onChange: (e) => setSE({ team: e.target.value }) },
+            React.createElement("option", { value: "" }, "チームを選ぶ"),
+            TEAMS.map((t) => React.createElement("option", { key: t, value: t }, t))
+          ),
+          React.createElement("div", { style: { fontSize: 13, color: "var(--soft)", marginTop: 6, lineHeight: 1.7 } },
+            (needTeam ? "" : (part.assignee && part.assignee !== "未割当" ? part.assignee : "チーム未定") + " ／ ") + "納期 " + (part.deadline ? fmtMD(part.deadline) : "未設定") + " ／ 受注 " + (part.qty || 0) + "枚 ／ 完成 " + part.completedQty + "枚")
+        ),
+        // 目標完了日
+        React.createElement("div", { style: st.card },
+          React.createElement("div", { style: head }, "目標完了日"),
+          React.createElement("div", { style: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 } },
+            React.createElement("div", { style: { marginRight: "auto" } },
+              React.createElement("b", { style: { fontSize: 20 } }, target ? fmtMD(target) : "未設定"),
+              target && React.createElement("span", { style: { fontSize: 11, color: "var(--soft)", marginLeft: 8 } }, se.target ? "手で指定" : "納期の稼働日" + SCHED_TARGET_BACK_DAYS + "日前")
+            ),
+            part.deadline && !se.editTarget && React.createElement("button", { style: subBtn, onClick: () => setSE({ editTarget: true, confirmPropose: false }) }, "変更"),
+            se.target && React.createElement("button", { style: subBtn, onClick: () => setSE({ target: "", editTarget: false, late: 0, confirmPropose: false }) }, "自動に戻す")
+          ),
+          !part.deadline && React.createElement("div", { style: note }, "納期が未設定のため目標完了日を出せません。手で指定できます"),
+          (se.editTarget || !part.deadline) && React.createElement("input", { style: Object.assign({}, st.input, { minHeight: 44, marginTop: 8 }), type: "date", max: part.deadline || undefined, value: target || "", "aria-label": "目標完了日", onChange: (e) => setSE({ target: e.target.value, late: 0, confirmPropose: false }) }),
+          part.deadline && target && target > part.deadline && React.createElement("div", { style: warn }, "目標完了日が納期より後になっています")
+        ),
+        // 1日目標枚数と必要日数
+        React.createElement("div", { style: st.card },
+          React.createElement("div", { style: head }, "1日目標枚数"),
+          React.createElement("div", { style: { fontSize: 14, marginBottom: 6 } }, per.source === "kotei" ? "工程表の値 " + per.value + "枚" : per.source === "sched" ? "手入力 " + per.value + "枚" : "未設定"),
+          React.createElement("input", { style: Object.assign({}, st.input, { minHeight: 44 }), type: "number", inputMode: "numeric", min: "1", placeholder: koteiPer ? String(koteiPer) : "枚数", value: se.perDay, "aria-label": "1日目標枚数", onChange: (e) => setSE({ perDay: e.target.value, late: 0, confirmPropose: false }) }),
+          koteiPer && React.createElement("div", { style: note }, per.source === "sched" ? "工程表の値（" + koteiPer + "枚）より手入力を優先しています" : "空欄のときは工程表の値を使います。入力すると上書きします"),
+          React.createElement("div", { style: { fontSize: 14, marginTop: 12 } },
+            needDays ? React.createElement("span", null, "必要日数 ", React.createElement("b", { style: { fontSize: 20 } }, needDays), " 日")
+              : React.createElement("span", { style: { color: "var(--soft)" } }, part.qty >= 1 ? "1日目標を入れてください" : "受注数が未設定のため必要日数を出せません"))
+        ),
+        React.createElement("button", {
+          style: Object.assign({}, st.primaryBtn, { marginTop: 0, minHeight: 52, borderRadius: 12 }, canPropose ? {} : { background: "#dfe6f5", color: "#414b5e", cursor: "default" }),
+          disabled: !canPropose, onClick: propose
+        }, "目標から逆算して提案"),
+        se.confirmPropose && React.createElement("div", { style: warn }, "いまの作業日を置き換えます。もう一度押すと実行します"),
+        !canPropose && React.createElement("div", { style: note }, "目標完了日と1日目標が決まると提案できます"),
+        se.late > 0 && React.createElement("div", { style: warn }, "このままだと目標を " + se.late + "稼働日 超えます"),
+        // 作業日のカレンダー
+        React.createElement("div", { style: Object.assign({}, st.card, { marginTop: 18, padding: 10 }) },
+          React.createElement("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 } },
+            React.createElement("button", { style: arrowBtn, "aria-label": "前の月", onClick: () => setSE({ month: prevM, confirmPropose: false }) }, "‹"),
+            React.createElement("div", { style: { fontSize: 15, fontWeight: 700 } }, ey + "年" + em + "月の作業日"),
+            React.createElement("button", { style: arrowBtn, "aria-label": "次の月", onClick: () => setSE({ month: nextM, confirmPropose: false }) }, "›")
+          ),
+          !cal[String(ey)] && React.createElement("div", { style: Object.assign({}, warn, { marginTop: 0, marginBottom: 8, fontSize: 12 }) }, ey + "年の会社カレンダーが未登録のため、全日を稼働日として表示しています"),
+          React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: 4 } },
+            dows.map((w) => React.createElement("div", { key: w, style: { textAlign: "center", fontSize: 11, color: "var(--soft)" } }, w)),
+            cells
+          )
+        ),
+        // 集計
+        React.createElement("div", { style: Object.assign({}, st.card, { fontSize: 14, lineHeight: 1.9 }) },
+          React.createElement("div", { style: { fontWeight: 700, color: needDays && dayList.length < needDays ? "var(--aka)" : "var(--ink)" } }, "作業日 " + dayList.length + "日 / 必要 " + (needDays ? needDays + "日" : "—")),
+          React.createElement("div", { style: { color: lastDay && target && lastDay > target ? "var(--aka)" : "var(--ink)" } }, "最終作業日 " + (lastDay ? fmtMD(lastDay) : "—") + "（目標 " + (target ? fmtMD(target) : "—") + "）"),
+          overPerDay && React.createElement("div", { style: { color: "#c25000", fontWeight: 700 } }, "1日目標を超える日があります")
+        ),
+        React.createElement("div", { style: { textAlign: "right" } },
+          React.createElement("button", { style: Object.assign({}, st.detailLink, { minHeight: 44, fontSize: 12 }), onClick: () => setSE({ days: {}, late: 0, confirmPropose: false }) }, "作業日をすべて消す")
+        ),
+        // 下の固定ボタンに最後の行が隠れないための余白
+        React.createElement("div", { style: { height: 96 } })
+      ),
+      React.createElement("div", { style: { position: "fixed", left: 0, right: 0, bottom: 0, maxWidth: st.root.maxWidth, margin: "0 auto", boxSizing: "border-box", background: "#fff", borderTop: "1px solid var(--line)", padding: "12px 16px 20px", zIndex: 20 } },
+        React.createElement("button", {
+          style: Object.assign({}, st.primaryBtn, { marginTop: 0, minHeight: 56, borderRadius: 12, fontSize: 17 }, saveDisabled ? { background: "#dfe6f5", color: "#414b5e", cursor: "default" } : {}),
+          disabled: saveDisabled,
+          onClick: () => {
+            saveSched(part.id, { target: se.target || null, perDay: perNum, days: dayList }, pickTeam ? { assignee: pickTeam, assigneeType: "team" } : null);
+            goBack();
+          }
+        }, saving ? "保存しています…" : "保存する")
+      ),
+      React.createElement(SI, { bottom: 100 })
+    );
+  }
+
   // ── 生産スケジュール（ガントチャート）──────────────────────────
-  // parts を読むだけの見える化画面。チーム×日付で納期遅れと負荷の偏りを一目で分かるようにする。
-  // 入力は「開始日+稼働日数+チーム」の3つのみ。進捗は qtyRecords の集計（completedQty）から自動計算。
+  // チーム×日付で、品番ごとの作業日・目標完了日・納期・予定に対する遅れを見る。
+  // 入力はスケジュール編集画面（sched_edit）で行う。進捗は qtyRecords の集計（completedQty）から自動計算。
   if (ui.screen === "gantt") {
     const cal = effectiveCalendar(data);
     const gMonth = ui.ganttMonth || today().slice(0, 7);
@@ -5262,81 +5576,58 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     const todayStr = today();
     const mStart = gMonth + "-01";
     const mEnd = gMonth + "-" + String(daysInMonth).padStart(2, "0");
-    const colW = 34, teamW = 96, rowH = 48, barH = 40;
+    const inMonth = (ds) => !!ds && ds >= mStart && ds <= mEnd;
+    const colW = 34, teamW = 120, rowH = 62, loadH = 22;
+    const todayIdx = inMonth(todayStr) ? Number(todayStr.slice(8)) - 1 : -1; // 表示月が今月でなければ -1
     const dows = ["日", "月", "火", "水", "木", "金", "土"];
     const calMissing = !cal[String(gy)];
-    // 外注・締め済みはガント対象外（縦軸は社内チームのみ）
-    const ganttParts = allSummary.filter((p) => !p.closedAt && p.assigneeType !== "outsource");
-    // 開始日なし、またはチーム未定（未割当）はどのレーンにも出ないので未配置トレイに出す（隠さない）
-    const unplaced = ganttParts.filter((p) => !p.ganttStart || TEAMS.indexOf(p.assignee) < 0);
-    // 完了予定日は保存せず常に計算（開始日+稼働日数+会社カレンダーが単一の真実）
-    const partEnd = (p) => p.ganttDays ? calcEndDate(p.ganttStart, p.ganttDays, cal) : (p.deadline || p.ganttStart);
+    const lockTeam = ui.ganttLock ? ui.ganttTeam : null; // リーダーから入ったときは自チームだけ
+    const lanes = ui.ganttTeam ? [ui.ganttTeam] : TEAMS;
+    // 外注・締め済み・サンプルはガント対象外（縦軸は社内チームのみ・量産だけ）
+    const ganttParts = allSummary.filter((p) => !p.closedAt && p.assigneeType !== "outsource" && p.kind !== "sample" && (!lockTeam || p.assignee === lockTeam));
+    // 品番ごとの作業日・目標完了日は1回だけ計算する
+    const info = {};
+    ganttParts.forEach((p) => { info[p.id] = { days: schedDaysOf(p, cal), target: schedTargetOf(p, cal) }; });
+    const daysOf = (p) => info[p.id].days;
+    // 作業日なし、またはチーム未定（未割当）はどのレーンにも出ないことがあるので未配置トレイに出す（隠さない）
+    const unplaced = ganttParts.filter((p) => !daysOf(p).length || TEAMS.indexOf(p.assignee) < 0);
+    // レーンに出すのは、表示月に作業日・目標・納期のどれかがある品番。並びは目標の近い順→納期順→品番順
+    const sortKey = (p) => info[p.id].target || p.deadline || "9999";
+    const laneParts = lanes.map((team) => ({
+      team,
+      parts: ganttParts
+        .filter((p) => p.assignee === team && (daysOf(p).some(inMonth) || inMonth(info[p.id].target) || inMonth(p.deadline)))
+        .sort((a, b) => sortKey(a).localeCompare(sortKey(b)) || String(a.partNo).localeCompare(String(b.partNo))),
+    }));
+    // 目標完了日の自動計算が未登録年にかかる品番があれば、その年を知らせる
+    const missYears = [];
+    const shown = unplaced.concat(...laneParts.map((l) => l.parts));
+    shown.forEach((p) => {
+      if (p.sched && p.sched.target) return; // 手で指定した目標は暦を使わない
+      [p.deadline, info[p.id].target].forEach((ds) => {
+        const y = ds && ds.slice(0, 4);
+        if (y && !cal[y] && missYears.indexOf(y) < 0) missYears.push(y);
+      });
+    });
+    missYears.sort();
     const dayMeta = [];
     for (let d = 1; d <= daysInMonth; d++) {
       const ds = gMonth + "-" + String(d).padStart(2, "0");
       dayMeta.push({ d, ds, dow: new Date(gy, gm - 1, d).getDay(), off: !isWorkday(ds, cal), isToday: ds === todayStr });
     }
-    // 納期行: 集計対象は全品番（未配置・チーム未定・外注・完了済みも含む）。
-    // 「納期があるのに未配置」の検知が主目的なので、ガント対象外の品番も隠さない
+    const colBg = (m, base) => m.isToday ? "var(--iquta-bg)" : m.off ? GANTT_OFF : base;
+    // 納期行: 集計対象は量産の全品番（未配置・チーム未定・外注・完了済みも含む。サンプルは除く）。
+    // 「納期があるのに未配置」の検知が主目的なので隠さない。ただしリーダーから入ったときは自チームだけ
     const dlByDate = {};
-    allSummary.forEach((p) => {
-      if (p.deadline && p.deadline >= mStart && p.deadline <= mEnd) (dlByDate[p.deadline] = dlByDate[p.deadline] || []).push(p);
+    partSummary.forEach((p) => {
+      if (lockTeam && !(p.assigneeType !== "outsource" && p.assignee === lockTeam)) return;
+      if (inMonth(p.deadline)) (dlByDate[p.deadline] = dlByDate[p.deadline] || []).push(p);
     });
-    const gEditPart = ui.ganttEditId ? allSummary.find((p) => p.id === ui.ganttEditId) : null;
-    const gf = ui.ganttForm;
-    const setGF = (patch) => set({ ganttForm: Object.assign({}, ui.ganttForm, patch) });
-    let modal = null;
-    if (gEditPart && gf) {
-      const gDone = gEditPart.completedQty || 0;
-      const gPct = gEditPart.qty ? Math.round(gDone / gEditPart.qty * 100) : 0;
-      const gLate = gPct < 100 && gEditPart.deadline && gEditPart.deadline < todayStr;
-      const gN = parseInt(gf.days, 10);
-      const gEnd = (gf.start && gN >= 1) ? calcEndDate(gf.start, gN, cal) : null;
-      const gOver = gEnd && gEditPart.deadline && gEnd > gEditPart.deadline;
-      modal = React.createElement("div", {
-        style: { position: "fixed", inset: 0, background: "rgba(28,35,51,.4)", zIndex: 100, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 },
-        onClick: (e) => { if (e.target === e.currentTarget) closeGanttModal(); },
-      },
-        React.createElement("div", { style: { background: "#fff", borderRadius: 14, width: "100%", maxWidth: 420, padding: 20, boxSizing: "border-box" } },
-          React.createElement("div", { style: { fontSize: 17, fontWeight: 700 } }, gEditPart.partNo),
-          gEditPart.partName && React.createElement("div", { style: { color: "#6b7280", fontSize: 13, marginTop: 2 } }, gEditPart.partName),
-          React.createElement("div", { style: { background: "#f7f8fb", borderRadius: 8, padding: "10px 12px", fontSize: 13, margin: "14px 0", lineHeight: 1.7 } },
-            React.createElement("div", null, "納期：", React.createElement("b", null, gEditPart.deadline || "未設定"), gLate ? React.createElement("span", { style: { color: GANTT_RED, fontWeight: 700 } }, " 超過") : null),
-            React.createElement("div", null, "進捗：" + gDone + " / " + (gEditPart.qty || 0) + "枚（" + gPct + "%）※完成枚数の記録から自動計算")
-          ),
-          React.createElement("div", { style: { display: "flex", gap: 10, marginBottom: 12 } },
-            React.createElement("label", { style: { flex: 1, fontSize: 12, color: "#6b7280" } }, "開始日",
-              React.createElement("input", { style: Object.assign({}, st.input, { marginTop: 4, height: 46 }), type: "date", value: gf.start, onChange: (e) => setGF({ start: e.target.value }) })
-            ),
-            React.createElement("label", { style: { flex: 1, fontSize: 12, color: "#6b7280" } }, "稼働日数",
-              React.createElement("input", { style: Object.assign({}, st.input, { marginTop: 4, height: 46 }), type: "number", min: "1", max: "60", value: gf.days, onChange: (e) => setGF({ days: e.target.value }) })
-            )
-          ),
-          React.createElement("div", { style: { background: "var(--iquta-bg)", borderRadius: 8, padding: "10px 12px", fontSize: 13, marginBottom: 12, lineHeight: 1.7 } },
-            gEnd
-              ? React.createElement("span", null, "完了予定日：", React.createElement("b", { style: { color: "var(--iquta)", fontSize: 15 } }, gEnd), "（休業日を除く実働" + gN + "日）",
-                  // 納期超過でも保存は止めない（あえて超過で組む判断もあるため警告のみ）
-                  gOver ? React.createElement("span", { style: { color: GANTT_RED, fontWeight: 700 } }, " ⚠ 納期（" + gEditPart.deadline + "）を超えます") : null)
-              : "完了予定日：—（開始日と稼働日数を入れてください）"
-          ),
-          React.createElement("div", { style: { fontSize: 11, color: "#aaa", marginBottom: 12 } }, "開始日を空にして保存すると未配置に戻ります"),
-          React.createElement("label", { style: { display: "block", fontSize: 12, color: "#6b7280", marginBottom: 14 } }, "担当チーム",
-            React.createElement("select", { style: Object.assign({}, st.input, { marginTop: 4, height: 46 }), value: gf.team, onChange: (e) => setGF({ team: e.target.value }) },
-              TEAMS.map((t) => React.createElement("option", { key: t, value: t }, t))
-            )
-          ),
-          React.createElement("div", { style: { display: "flex", gap: 10 } },
-            React.createElement("button", { style: { flex: 1, height: 48, borderRadius: 10, fontSize: 15, cursor: "pointer", background: "#fff", border: "1px solid var(--line)", color: "var(--ink)" }, onClick: closeGanttModal }, "キャンセル"),
-            React.createElement("button", { style: { flex: 1, height: 48, borderRadius: 10, fontSize: 15, cursor: "pointer", background: "var(--iquta)", border: "none", color: "#fff", fontWeight: 700 }, onClick: saveGanttForm }, "保存")
-          )
-        )
-      );
-    }
     // 納期行バッジのポップオーバー: その日の品番一覧（品番・チーム・進捗%・未配置/完了マーク）。
-    // 品番タップで編集ポップアップへ。外注はガント配置対象外なので品番詳細へ飛ばす（チーム上書き事故を防ぐ）
+    // 品番タップでスケジュール編集へ。外注はガント配置対象外なので品番詳細へ飛ばす
     let dlModal = null;
     const dlSelList = ui.ganttDlDate ? (dlByDate[ui.ganttDlDate] || []) : [];
-    if (ui.ganttDlDate && dlSelList.length && !modal) {
+    if (ui.ganttDlDate && dlSelList.length) {
       dlModal = React.createElement("div", {
         style: { position: "fixed", inset: 0, background: "rgba(28,35,51,.4)", zIndex: 100, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 },
         onClick: (e) => { if (e.target === e.currentTarget) set({ ganttDlDate: null }); },
@@ -5353,15 +5644,15 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
               key: p.id,
               onClick: isOut
                 ? () => set({ ganttDlDate: null, activePartId: p.id, screen: "part_detail", prevScreen: "gantt" })
-                : () => { set({ ganttDlDate: null }); openGanttModal(p); },
+                : () => { set({ ganttDlDate: null }); openSchedEdit(p, "gantt"); },
               style: { display: "flex", alignItems: "center", gap: 8, width: "100%", minHeight: 48, padding: "8px 10px", background: "#fff", border: "1px solid var(--line-soft)", borderRadius: 10, marginBottom: 8, cursor: "pointer", textAlign: "left" },
             },
               React.createElement("div", { style: { flex: 1, minWidth: 0 } },
-                React.createElement("div", { style: { fontSize: 14, fontWeight: 700 } }, (p.kind === "sample" ? "✂ " : "") + p.partNo),
+                React.createElement("div", { style: { fontSize: 14, fontWeight: 700 } }, p.partNo),
                 React.createElement("div", { style: { fontSize: 11, color: "var(--soft)", marginTop: 2 } }, teamTxt + " ／ 進捗 " + pct + "%")
               ),
               isDone && mark("完了", "#e8f5e8", "#2a7a2a"),
-              !isOut && !p.ganttStart && mark("未配置", "#fef3c7", "#b45309"),
+              !isOut && !p.closedAt && !schedDaysOf(p, cal).length && mark("未配置", "#fef3c7", "#b45309"),
               React.createElement("span", { style: { color: "#ccc", flex: "none" } }, "›")
             );
           }),
@@ -5369,112 +5660,128 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
         )
       );
     }
+    // チーム切替（全チーム表示のときだけ）
+    const teamBtn = (label, team) => React.createElement("button", {
+      key: label, "aria-pressed": ui.ganttTeam === team,
+      onClick: () => set({ ganttTeam: team, ganttDlDate: null }),
+      style: { minHeight: 44, borderRadius: 22, padding: "0 14px", fontSize: 13, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", border: "1px solid var(--iquta)", background: ui.ganttTeam === team ? "var(--iquta)" : "#fff", color: ui.ganttTeam === team ? "#fff" : "var(--iquta-d)" },
+    }, label);
+    // 左に固定する列
+    const leftCell = (extra) => Object.assign({ width: teamW, minWidth: teamW, position: "sticky", left: 0, zIndex: 2, background: "#fff", borderRight: "2px solid var(--line)", borderBottom: "1px solid var(--line)", boxSizing: "border-box", padding: "0 8px", overflow: "hidden" }, extra);
+    // 品番1件の行
+    const partRow = (p) => {
+      const days = daysOf(p), target = info[p.id].target;
+      const plan = schedPlanQty(p.qty, days);
+      const pr = schedProgress(p, days, plan, p.completedQty, todayStr, cal);
+      const done = pr.status === "done", behind = pr.status === "behind";
+      const diffTxt = pr.diff > 0 ? "+" + pr.diff : pr.diff < 0 ? "−" + (-pr.diff) : "±0";
+      return React.createElement("div", { key: p.id, role: "button", tabIndex: 0, "aria-label": p.partNo + " のスケジュール", onClick: () => openSchedEdit(p, "gantt"), style: { display: "flex", cursor: "pointer" } },
+        React.createElement("div", { style: leftCell({ height: rowH, display: "flex", flexDirection: "column", justifyContent: "center" }) },
+          React.createElement("div", { style: { fontSize: 13, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } }, p.partNo),
+          p.partName && React.createElement("div", { style: { fontSize: 10, color: "var(--soft)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } }, p.partName),
+          React.createElement("div", { style: { fontSize: 10, lineHeight: 1.3, fontWeight: done || behind ? 700 : 400, color: pr.status === "none" ? "var(--faint)" : done ? GANTT_GREEN : behind ? "var(--aka)" : "var(--ink)" } },
+            pr.status === "none" ? "未設定" : "完成 " + pr.done + " / 予定 " + pr.planned + "（" + diffTxt + "）")
+        ),
+        dayMeta.map((m) => {
+          const on = plan[m.ds] !== undefined || days.indexOf(m.ds) >= 0;
+          return React.createElement("div", { key: m.d, style: { position: "relative", width: colW, minWidth: colW, height: rowH, boxSizing: "border-box", borderLeft: "1px solid #f1f3f8", borderBottom: "1px solid var(--line)", background: colBg(m, "transparent") } },
+            on && React.createElement("div", { "data-workday": m.ds, style: { position: "absolute", left: 2, right: 2, top: 14, bottom: 10, borderRadius: 6, boxSizing: "border-box", background: done ? "#e8f5e8" : "var(--iquta-bg)", border: "1.5px solid " + (done ? GANTT_GREEN : behind ? "var(--aka)" : "var(--iquta)"), display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10, fontWeight: 700, color: done ? GANTT_GREEN : "var(--iquta-d)" } }, plan[m.ds]),
+            m.ds === target && React.createElement("div", { title: "目標完了日", style: { position: "absolute", left: 0, right: 0, top: 1, textAlign: "center", fontSize: 10, lineHeight: "12px", color: "var(--ink)" } }, "▼"),
+            m.ds === p.deadline && React.createElement("div", { title: "納期", style: { position: "absolute", right: 0, top: 3, bottom: 3, width: 3, background: GANTT_RED, borderRadius: 2 } })
+          );
+        })
+      );
+    };
+    const legendBox = (bg, border) => React.createElement("span", { style: { display: "inline-block", width: 12, height: 12, borderRadius: 3, background: bg, border: "1.5px solid " + border, boxSizing: "border-box", verticalAlign: -2, marginRight: 4 } });
+    const warnBox = { background: "#fdf6f6", border: "1px solid #f0dbdb", borderRadius: 10, padding: "10px 14px", marginBottom: 12, fontSize: 13, color: "var(--aka)", fontWeight: 600 };
+    const arrowBtn = Object.assign({}, st.ghostBtn, { minWidth: 44, minHeight: 44, fontSize: 18, color: "var(--iquta)" });
     return React.createElement(Shell, null,
-      React.createElement(Header, { title: "生産スケジュール", back: () => set({ screen: "home" }) }),
+      React.createElement(Header, { title: ui.ganttTeam ? ui.ganttTeam + "　スケジュール" : "生産スケジュール", back: () => set({ screen: ui.ganttLock ? "team_leader" : "home", ganttDlDate: null }) }),
       React.createElement(Body, null,
         React.createElement("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 12 } },
-          React.createElement("button", { style: Object.assign({}, st.ghostBtn, { minWidth: 44, minHeight: 44, fontSize: 18, color: "var(--iquta)" }), onClick: () => set({ ganttMonth: prevM, ganttDlDate: null }) }, "‹"),
+          React.createElement("button", { style: arrowBtn, onClick: () => set({ ganttMonth: prevM, ganttDlDate: null }) }, "‹"),
           React.createElement("div", { style: { fontSize: 15, fontWeight: 700 } }, gy + "年" + gm + "月"),
-          React.createElement("button", { style: Object.assign({}, st.ghostBtn, { minWidth: 44, minHeight: 44, fontSize: 18, color: "var(--iquta)" }), onClick: () => set({ ganttMonth: nextM, ganttDlDate: null }) }, "›"),
+          React.createElement("button", { style: arrowBtn, onClick: () => set({ ganttMonth: nextM, ganttDlDate: null }) }, "›"),
           React.createElement("button", { style: Object.assign({}, st.ghostBtn, { minHeight: 44, padding: "0 14px", fontSize: 13, color: "var(--ink)" }), onClick: () => set({ ganttMonth: today().slice(0, 7), ganttDlDate: null }) }, "今月")
         ),
+        !ui.ganttLock && React.createElement("div", { style: { display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 } },
+          teamBtn("全チーム", null),
+          TEAMS.map((t) => teamBtn(t, t))
+        ),
         // 未登録年は全日稼働扱いで表示しつつ警告（勝手にルールで推測しない）
-        calMissing && React.createElement("div", { style: { background: "#fdf6f6", border: "1px solid #f0dbdb", borderRadius: 10, padding: "10px 14px", marginBottom: 12, fontSize: 13, color: "var(--aka)", fontWeight: 600 } }, gy + "年のカレンダー未登録です。全日を稼働日として表示しています（ホーム→会社カレンダーから登録）"),
+        calMissing && React.createElement("div", { style: warnBox }, gy + "年のカレンダー未登録です。全日を稼働日として表示しています（ホーム→会社カレンダーから登録）"),
+        missYears.length > 0 && React.createElement("div", { style: warnBox }, missYears.join("・") + "年の会社カレンダーが未登録のため、休業日を考えずに数えています"),
         React.createElement("div", { style: { background: "#fff", border: "1px solid var(--line)", borderRadius: 12, padding: "10px 12px", marginBottom: 12 } },
           unplaced.length === 0
             ? React.createElement("div", { style: { fontSize: 12, fontWeight: 700, color: "#b45309" } }, "未配置の品番はありません")
             : React.createElement("div", null,
-                React.createElement("div", { style: { fontSize: 12, fontWeight: 700, color: "#b45309", marginBottom: 8 } }, "⚠ 未配置 " + unplaced.length + "件（タップして開始日を決める）"),
+                React.createElement("div", { style: { fontSize: 12, fontWeight: 700, color: "#b45309", marginBottom: 8 } }, "⚠ 未配置 " + unplaced.length + "件（タップして作業日を決める）"),
                 React.createElement("div", { style: { display: "flex", gap: 8, flexWrap: "wrap" } },
-                  unplaced.map((p) => React.createElement("button", { key: p.id, onClick: () => openGanttModal(p), style: { background: "#fef3c7", border: "1px solid #f2d9a0", borderRadius: 8, padding: "8px 12px", fontSize: 13, cursor: "pointer", minHeight: 44, textAlign: "left" } },
+                  unplaced.map((p) => React.createElement("button", { key: p.id, onClick: () => openSchedEdit(p, "gantt"), style: { background: "#fef3c7", border: "1px solid #f2d9a0", borderRadius: 8, padding: "8px 12px", fontSize: 13, cursor: "pointer", minHeight: 44, textAlign: "left" } },
                     React.createElement("div", { style: { fontWeight: 700 } }, p.partNo),
-                    React.createElement("div", { style: { fontSize: 11, color: "#6b7280" } }, (p.qty || 0) + "枚 / 納期 " + (p.deadline ? fmt(p.deadline) : "—") + " / " + (p.assignee && p.assignee !== "未割当" ? p.assignee : "チーム未定"))
+                    React.createElement("div", { style: { fontSize: 11, color: "#6b7280" } }, daysOf(p).length && TEAMS.indexOf(p.assignee) < 0
+                      ? "担当チーム未定（作業日 " + daysOf(p).length + "日）"
+                      : (p.qty || 0) + "枚 / 納期 " + (p.deadline ? fmt(p.deadline) : "—") + " / " + (p.assignee && p.assignee !== "未割当" ? p.assignee : "チーム未定"))
                   ))
                 )
               )
         ),
-        React.createElement("div", { style: { background: "#fff", border: "1px solid var(--line)", borderRadius: 12, overflowX: "auto" } },
-          React.createElement("div", { style: { minWidth: teamW + daysInMonth * colW } },
+        // 横スクロールの初期位置は今日の列（前日から見える）。今月でなければ月初。
+        // 表示月ごとに1回だけ合わせる（再描画のたびに戻らないように）
+        React.createElement("div", { ref: (el) => { if (el && el.dataset.gm !== gMonth) { el.dataset.gm = gMonth; el.scrollLeft = Math.max(0, (todayIdx - 1) * colW); } }, style: { background: "#fff", border: "1px solid var(--line)", borderRadius: 12, overflowX: "auto" } },
+          React.createElement("div", { style: { width: teamW + daysInMonth * colW } },
             React.createElement("div", { style: { display: "flex" } },
-              React.createElement("div", { style: { width: teamW, minWidth: teamW, position: "sticky", left: 0, zIndex: 3, background: "#fff", borderRight: "2px solid var(--line)", borderBottom: "1px solid var(--line)", boxSizing: "border-box" } }),
-              dayMeta.map((m) => React.createElement("div", { key: m.d, style: { width: colW, minWidth: colW, boxSizing: "border-box", textAlign: "center", fontSize: 10, fontWeight: m.isToday ? 700 : 400, color: m.isToday ? "var(--iquta)" : m.off ? "#9aa1ad" : "#888", background: m.isToday ? "var(--iquta-bg)" : m.off ? GANTT_OFF : "#fff", borderBottom: "1px solid var(--line)", borderLeft: "1px solid #f1f3f8", padding: "5px 0 3px" } },
+              React.createElement("div", { style: leftCell({ zIndex: 3 }) }),
+              dayMeta.map((m) => React.createElement("div", { key: m.d, style: { width: colW, minWidth: colW, boxSizing: "border-box", textAlign: "center", fontSize: 10, fontWeight: m.isToday ? 700 : 400, color: m.isToday ? "var(--iquta)" : m.off ? "#9aa1ad" : "#888", background: colBg(m, "#fff"), borderBottom: "1px solid var(--line)", borderLeft: "1px solid #f1f3f8", padding: "5px 0 3px" } },
                 m.d,
                 React.createElement("span", { style: { display: "block", fontSize: 8.5 } }, dows[m.dow])
               ))
             ),
             // 納期行: 日付ヘッダー直下の固定行。その日に納期がある品番の件数を赤バッジで表示（タップで一覧）
             React.createElement("div", { style: { display: "flex" } },
-              React.createElement("div", { style: { width: teamW, minWidth: teamW, position: "sticky", left: 0, zIndex: 3, background: "#fff", borderRight: "2px solid var(--line)", borderBottom: "1px solid var(--line)", boxSizing: "border-box", display: "flex", alignItems: "center", padding: "0 8px", fontSize: 11, fontWeight: 700, color: GANTT_RED } }, "納期"),
+              React.createElement("div", { style: leftCell({ zIndex: 3, display: "flex", alignItems: "center", fontSize: 11, fontWeight: 700, color: GANTT_RED }) }, "納期"),
               dayMeta.map((m) => {
                 const list = dlByDate[m.ds] || [];
                 return React.createElement("button", {
                   key: m.d,
                   onClick: list.length ? () => set({ ganttDlDate: ui.ganttDlDate === m.ds ? null : m.ds }) : undefined,
-                  style: { width: colW, minWidth: colW, height: 40, boxSizing: "border-box", border: "none", borderLeft: "1px solid #f1f3f8", borderBottom: "1px solid var(--line)", background: m.isToday ? "var(--iquta-bg)" : m.off ? GANTT_OFF : "#fff", display: "flex", alignItems: "center", justifyContent: "center", cursor: list.length ? "pointer" : "default", padding: 0 },
+                  style: { width: colW, minWidth: colW, height: 44, boxSizing: "border-box", border: "none", borderLeft: "1px solid #f1f3f8", borderBottom: "1px solid var(--line)", background: colBg(m, "#fff"), display: "flex", alignItems: "center", justifyContent: "center", cursor: list.length ? "pointer" : "default", padding: 0 },
                 },
                   list.length > 0 && React.createElement("span", { style: { minWidth: 22, height: 22, borderRadius: 11, background: GANTT_RED, color: "#fff", fontSize: 11, fontWeight: 700, display: "inline-flex", alignItems: "center", justifyContent: "center", padding: "0 4px" } }, list.length)
                 );
               })
             ),
-            TEAMS.map((team) => {
-              const tParts = ganttParts
-                .filter((p) => p.assignee === team && p.ganttStart && p.ganttStart <= mEnd && partEnd(p) >= mStart)
-                .sort((a, b) => a.ganttStart < b.ganttStart ? -1 : 1);
-              // 段組み: 期間が重なる品番は自動で2段目・3段目に積む。段数の上限は設けない
-              // （隠すと見えない品番が事故のもと。4段以上は詰め込みすぎのサインとしてそのまま見せる）
-              const rowsEnd = [], rowOf = {};
-              tParts.forEach((p) => {
-                const s = p.ganttStart, e = partEnd(p);
-                let r = rowsEnd.findIndex((re) => re < s);
-                if (r < 0) { rowsEnd.push(e); r = rowsEnd.length - 1; } else rowsEnd[r] = e;
-                rowOf[p.id] = r;
-              });
-              const laneH = Math.max(1, rowsEnd.length) * rowH + 8;
-              return React.createElement("div", { key: team, style: { display: "flex" } },
-                React.createElement("div", { style: { width: teamW, minWidth: teamW, position: "sticky", left: 0, zIndex: 2, background: "#fff", borderRight: "2px solid var(--line)", borderBottom: "1px solid var(--line)", boxSizing: "border-box", height: laneH, display: "flex", flexDirection: "column", justifyContent: "center", padding: "0 8px" } },
-                  React.createElement("div", { style: { fontSize: 13, fontWeight: 700, color: TEAM_COLORS[team] || "var(--ink)" } }, team),
-                  React.createElement("div", { style: { fontSize: 10, color: "#aaa" } }, tParts.length + "件")
+            // チームのレーン: 1行目は日別の作業品番数、その下に品番ごとに1行
+            laneParts.map((lane) => {
+              const load = teamLoadByDay(ganttParts, lane.team, gMonth, daysOf);
+              return React.createElement("div", { key: lane.team },
+                React.createElement("div", { style: { display: "flex", borderTop: "2px solid var(--line)" } },
+                  React.createElement("div", { style: leftCell({ height: loadH, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }) },
+                    React.createElement("span", { style: { fontSize: 11, fontWeight: 700, color: TEAM_COLORS[lane.team] || "var(--ink)", whiteSpace: "nowrap" } }, lane.team),
+                    React.createElement("span", { style: { fontSize: 10, color: "var(--faint)" } }, lane.parts.length + "件")
+                  ),
+                  dayMeta.map((m) => {
+                    const n = load[m.ds] || 0;
+                    const many = n >= SCHED_LOAD_WARN;
+                    return React.createElement("div", { key: m.d, "data-load": n ? m.ds : undefined, style: { width: colW, minWidth: colW, height: loadH, boxSizing: "border-box", borderLeft: "1px solid #f1f3f8", borderBottom: "1px solid var(--line)", background: colBg(m, "#fff"), textAlign: "center", lineHeight: loadH + "px", fontSize: 11, fontWeight: many ? 700 : 400, color: many ? "#c25000" : "var(--faint)" } }, n || "");
+                  })
                 ),
-                React.createElement("div", { style: { position: "relative", width: daysInMonth * colW, minWidth: daysInMonth * colW, height: laneH, borderBottom: "1px solid var(--line)", boxSizing: "border-box", display: "flex" } },
-                  dayMeta.map((m) => React.createElement("div", { key: m.d, style: { width: colW, minWidth: colW, boxSizing: "border-box", borderLeft: "1px solid #f1f3f8", background: m.isToday ? "var(--iquta-bg)" : m.off ? GANTT_OFF : "transparent", height: "100%" } })),
-                  tParts.map((p) => {
-                    const s = p.ganttStart, e = partEnd(p);
-                    const sd = s >= mStart ? +s.slice(8) : 1;
-                    const edRaw = e <= mEnd ? +e.slice(8) : daysInMonth;
-                    const ed = Math.max(sd, edRaw);
-                    const done = p.completedQty || 0;
-                    const pct = p.qty ? Math.min(100, Math.round(done / p.qty * 100)) : 0;
-                    const isDone = pct >= 100;
-                    const isLate = !isDone && p.deadline && p.deadline < todayStr;
-                    return React.createElement("div", {
-                      key: p.id,
-                      onClick: () => openGanttModal(p),
-                      style: { position: "absolute", left: (sd - 1) * colW + 2, width: (ed - sd + 1) * colW - 4, top: rowOf[p.id] * rowH + 4, height: barH, background: isDone ? GANTT_GREEN : isLate ? GANTT_RED : GANTT_BLUE, borderRadius: 8, color: "#fff", padding: "4px 8px", overflow: "hidden", cursor: "pointer", boxShadow: "0 1px 3px rgba(28,35,51,.18)", display: "flex", flexDirection: "column", justifyContent: "center", boxSizing: "border-box" },
-                    },
-                      React.createElement("div", { style: { position: "absolute", left: 0, top: 0, bottom: 0, width: pct + "%", background: "rgba(255,255,255,.28)", pointerEvents: "none" } }),
-                      React.createElement("div", { style: { fontSize: 11, fontWeight: 700, whiteSpace: "nowrap", position: "relative" } }, p.partNo),
-                      React.createElement("div", { style: { fontSize: 9.5, opacity: 0.92, whiteSpace: "nowrap", position: "relative" } }, done + "/" + (p.qty || 0) + "枚 " + pct + "% ・稼働" + (p.ganttDays || "?") + "日")
-                    );
-                  }),
-                  // 納期日に赤の縦フラグ
-                  tParts.filter((p) => p.deadline && p.deadline >= mStart && p.deadline <= mEnd).map((p) =>
-                    React.createElement("div", { key: "f" + p.id, style: { position: "absolute", left: (+p.deadline.slice(8)) * colW - 2, top: rowOf[p.id] * rowH + 2, width: 3, height: barH + 4, background: GANTT_RED, borderRadius: 2, zIndex: 2, pointerEvents: "none" } })
-                  )
-                )
+                lane.parts.map(partRow)
               );
             })
           )
         ),
         React.createElement("div", { style: { display: "flex", gap: 14, marginTop: 10, fontSize: 11, color: "#6b7280", flexWrap: "wrap" } },
-          React.createElement("span", null, React.createElement("span", { style: { display: "inline-block", width: 12, height: 12, borderRadius: 3, background: GANTT_BLUE, verticalAlign: -2, marginRight: 4 } }), "進行中（白い部分=進捗）"),
-          React.createElement("span", null, React.createElement("span", { style: { display: "inline-block", width: 12, height: 12, borderRadius: 3, background: GANTT_GREEN, verticalAlign: -2, marginRight: 4 } }), "完了"),
-          React.createElement("span", null, React.createElement("span", { style: { display: "inline-block", width: 12, height: 12, borderRadius: 3, background: GANTT_RED, verticalAlign: -2, marginRight: 4 } }), "納期超過"),
-          React.createElement("span", null, React.createElement("span", { style: { display: "inline-block", width: 12, height: 12, borderRadius: 3, background: GANTT_OFF, border: "1px solid var(--line)", verticalAlign: -2, marginRight: 4 } }), "休業日（稼働日数に数えない）"),
-          React.createElement("span", null, React.createElement("span", { style: { display: "inline-block", width: 3, height: 12, borderRadius: 2, background: GANTT_RED, verticalAlign: -2, marginRight: 4 } }), "納期日")
+          React.createElement("span", null, legendBox("var(--iquta-bg)", "var(--iquta)"), "作業日（数字は予定枚数）"),
+          React.createElement("span", null, legendBox("var(--iquta-bg)", "var(--aka)"), "予定より遅れ"),
+          React.createElement("span", null, legendBox("#e8f5e8", GANTT_GREEN), "完了"),
+          React.createElement("span", null, "▼ 目標完了日"),
+          React.createElement("span", null, React.createElement("span", { style: { display: "inline-block", width: 3, height: 12, borderRadius: 2, background: GANTT_RED, verticalAlign: -2, marginRight: 4 } }), "納期"),
+          React.createElement("span", null, legendBox(GANTT_OFF, "var(--line)"), "休業日"),
+          React.createElement("span", null, "チーム名の行の数字＝その日の品番数")
         )
       ),
       dlModal,
-      modal,
       React.createElement(SI)
     );
   }
@@ -5726,7 +6033,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     const offList = cal[yearKey] || [];
     const todayStr = today();
     const toggleOff = (ds) => {
-      // 内蔵初期値も含めた「実効カレンダー」を丸ごと保存する（初回タップで2026年分101日も一緒に保存される）
+      // 内蔵初期値も含めた「実効カレンダー」を丸ごと保存する（初回タップで内蔵の全年分も一緒に保存される）
       const nc = {};
       Object.keys(cal).forEach((k) => { nc[k] = (cal[k] || []).slice(); });
       if (!nc[yearKey]) nc[yearKey] = [];
@@ -5741,7 +6048,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     return React.createElement(Shell, null,
       React.createElement(Header, { title: "会社カレンダー", back: () => set({ screen: "home" }) }),
       React.createElement(Body, null,
-        React.createElement("div", { style: { fontSize: 12, color: "#888", marginBottom: 12, lineHeight: 1.7 } }, "日をタップすると稼働⇔休業が切り替わります。変更はすぐ保存され、生産スケジュールのバーの長さ・完了予定日に反映されます。曜日や祝日での自動判定はしません（一覧にある日だけが休業日）。"),
+        React.createElement("div", { style: { fontSize: 12, color: "#888", marginBottom: 12, lineHeight: 1.7 } }, "日をタップすると稼働⇔休業が切り替わります。変更はすぐ保存され、生産スケジュールの目標完了日（納期の稼働日7日前）と「目標から逆算して提案」の計算に使われます。すでに決めた作業日は自動では動きません（休業に変えた日に作業日が残っているときは、スケジュール編集で外してください）。曜日や祝日での自動判定はしません（一覧にある日だけが休業日）。"),
         React.createElement("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 } },
           React.createElement("button", { style: Object.assign({}, st.ghostBtn, { minWidth: 44, minHeight: 44, fontSize: 18, color: "var(--iquta)" }), onClick: () => set({ ccalMonth: prevM }) }, "‹"),
           React.createElement("div", { style: { fontSize: 15, fontWeight: 700 } }, cy + "年" + cm + "月"),
@@ -6103,7 +6410,8 @@ function DashCard(p) {
   );
 }
 // リーダー画面の進行中の品番1件。残り枚数を見ながら、その行で完成枚数を入れる。
-// props: p（集計つきの品番）, val（入力中の文字列）, hint（目安の枚数。0なら出さない）, onChange(v), onDetail, onClose(closeDate)
+// props: p（集計つきの品番）, val（入力中の文字列）, hint（目安の枚数。0なら出さない）,
+//        todayPlan（{ today, cum } の予定枚数。作業日が無ければ null）, onChange(v), onDetail, onClose(closeDate)
 function QtyQuickRow(props) {
   const part = props.p;
   const val = props.val;
@@ -6138,6 +6446,8 @@ function QtyQuickRow(props) {
         React.createElement("span", { style: { fontSize: 13, color: "var(--soft)" } }, "枚")
       )
     ),
+    // スケジュールの予定は参考表示だけ（枚数欄の初期値にはしない）
+    props.todayPlan && React.createElement("div", { style: { fontSize: 12, color: "var(--soft)", marginTop: -4 } }, "今日の予定 " + props.todayPlan.today + "枚・今日までの予定累計 " + props.todayPlan.cum + "枚"),
     // 超過は知らせるだけ（予備や追加で受注数より多く作ることがある）
     over && React.createElement("div", { style: { fontSize: 13, fontWeight: 700, color: "var(--aka)" } }, "残りは" + part.remainQty + "枚です。このままでも記録できます"),
     // 3段目：枚数欄に入れるだけのボタン（記録はしない）。目安は確定値ではないので点線
