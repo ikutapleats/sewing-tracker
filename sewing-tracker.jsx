@@ -363,10 +363,13 @@ function mqWageForTeam(team, mqSettings) {
 }
 
 // ── 量産見積もり ────────────────────────────────────────────
-// 社長決定 2026-12-31。割増は縫製料金だけに掛ける。裁断・仕上げは割増前の縫製料金に掛ける。
-// 2次加工は対象外。合計を10円単位で切り上げ。
+// 社長決定 2027-01-02（段方式）。単価＝（縫製＋裁断＋仕上げ）×全体の割増×段の倍率＋2次加工＋柄合わせ裁断。
+// 段は ①100枚以上 ②61〜99枚 ③31〜60枚 ④11〜30枚。段が1つ下がるごとに段ごとの割増を重ねて掛ける。
+// 10枚以下はサンプル扱いで、サンプル代（1着あたり）をそのまま単価にする（2次加工・柄合わせは足さない）。
+// 2次加工と柄合わせ裁断には割増も倍率も掛けない。合計を10円単位で切り上げ（サンプル代は丸めない）。
+// 段の境目で総額が逆転することは、社長が承知のうえ。
 // 社長決定 2026-12-31。ロットの裁断賃合計が判定額に満たないときは、裁断賃を縫製工賃の 15%（cutLowPct）にする。
-// 柄合わせ裁断は無条件で上乗せする（入力した額をそのまま足し、割増は掛けない）。
+// 柄合わせ裁断は無条件で上乗せする（入力した額をそのまま足し、全体の割増も段の倍率も掛けない）。
 // ここは既定値。mqSettings.quote に保存値があればそちらを使う（読み出しは quoteSettingsOf の1か所）
 const QUOTE_DEFAULTS = {
   yenPerMin: 65,        // 分単価（円/分）
@@ -374,19 +377,57 @@ const QUOTE_DEFAULTS = {
   finishPct: 5,         // 仕上げ（縫製料金に対する %）
   cutMinTotal: 35000,   // 裁断賃の合計（1着の裁断賃 × 想定枚数）の判定額（円）。0 なら判定しない
   cutLowPct: 15,        // 裁断賃の合計（通常の裁断率 × 想定枚数）が cutMinTotal を下回るロットは、裁断率をこの値（縫製工賃に対する %）にする
-  // ロット割増。maxQty 以下の枚数に pct を掛ける。昇順。どれにも当たらなければ 0%
-  lotTiers: [
-    { maxQty: 10, pct: 50 },
-    { maxQty: 30, pct: 30 },
-    { maxQty: 60, pct: 15 },
-    { maxQty: 99, pct: 10 },
-  ],
+  markupPct: 20, // 全体の割増（%）。縫製＋裁断＋仕上げの合計に、枚数に関係なく必ず掛ける（20 なら ×1.2）
+  lotStepPct: 25, // 段ごとの割増（%）。100枚以上を基準に、段が1つ下がるごとにこの率を重ねて掛ける（25 なら ×1.25）
 };
-// 枚数に当たるロット割増率（%）。tiers は maxQty 昇順。枚数が未入力（0以下・数値でない）なら 0
-function lotUpPct(qty, tiers) {
+const LOT_STEP_MINS = [100, 61, 31, 11]; // 段の区切り（その段の最小枚数）。大きい順。①100枚以上 ②61〜99 ③31〜60 ④11〜30（設定画面には出さない）
+const LOT_SAMPLE_MAX = 10; // この枚数以下はサンプル代をそのまま使う（設定画面には出さない）
+const LOT_STEP_MAX = 100;  // 段ごとの割増の上限（%）
+const MARKUP_MAX = 200;    // 全体の割増の上限（%）
+// 枚数が何段目か（0 = ①100枚以上、3 = ④11〜30枚）。枚数が未入力（0以下・数値でない）なら基準の 0。
+// LOT_SAMPLE_MAX 以下はサンプル相当なので null。区切りの隙間の小数（10.5 など）は一番下の段にする
+function lotStepOf(qty) {
   if (!(qty > 0)) return 0;
-  const hit = (tiers || []).find((t) => qty <= t.maxQty);
-  return hit ? hit.pct : 0;
+  if (qty <= LOT_SAMPLE_MAX) return null;
+  const i = LOT_STEP_MINS.findIndex((min) => qty >= min);
+  return i < 0 ? LOT_STEP_MINS.length - 1 : i;
+}
+// 段の倍率（100枚以上を 1 として、段の数だけ段ごとの割増を重ねる）。サンプル相当は null。返り値は丸めない
+function lotMulOf(qty, lotStepPct) {
+  const step = lotStepOf(qty);
+  return step === null ? null : Math.pow(1 + (Number(lotStepPct) || 0) / 100, step);
+}
+// 段の表示名。区切りの枚数は LOT_STEP_MINS から作る
+function lotStepLabel(step) {
+  return step === 0 ? LOT_STEP_MINS[0] + "枚以上" : LOT_STEP_MINS[step] + "〜" + (LOT_STEP_MINS[step - 1] - 1) + "枚";
+}
+// ロット別単価表の行（表示名と計算に使う枚数）。少ない枚数から並べ、枚数は各段の上限（①は100枚）
+function lotTableRows() {
+  const rows = [{ label: LOT_SAMPLE_MAX + "枚以下", qty: null, sample: true }];
+  for (let i = LOT_STEP_MINS.length - 1; i >= 0; i--) {
+    rows.push({ label: lotStepLabel(i), qty: i === 0 ? LOT_STEP_MINS[0] : LOT_STEP_MINS[i - 1] - 1 });
+  }
+  return rows;
+}
+// 全体の割増（%）として使える値か（0〜MARKUP_MAX の数値）
+function isMarkupPct(v) {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= MARKUP_MAX;
+}
+// 段ごとの割増（%）として使える値か（0〜LOT_STEP_MAX の数値）
+function isLotStepPct(v) {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= LOT_STEP_MAX;
+}
+// 編集中の段ごとの割増（文字列）を数値にする。空欄・数値でない・範囲外は null（上書きなし）
+function lotStepPctOf(form) {
+  const v = form ? form.lotStepPct : null;
+  if (String(v === undefined || v === null ? "" : v).trim() === "") return null;
+  const n = Number(v);
+  return isLotStepPct(n) ? n : null;
+}
+// 欄に値が入っているのに 0〜100 でないか（このときは保存を止める。空欄は「全体の設定に戻す」なので通す）
+function lotStepPctInvalid(form) {
+  const v = form ? form.lotStepPct : null;
+  return String(v === undefined || v === null ? "" : v).trim() !== "" && lotStepPctOf(form) === null;
 }
 // 10円単位で切り上げ（2541 → 2550、2540 → 2540）。0 以下は 0。
 // 小数の計算誤差（2540.0000001 など）で1段上がらないよう、先に 0.01 円で丸める
@@ -395,46 +436,55 @@ function roundUp10(yen) {
   return Math.ceil(Math.round(yen * 100) / 1000) * 10;
 }
 // 見積もり欄の入力（文字列）を数値にそろえる。保存・画面の計算・変更の判定で同じ数値化を使う
-function quoteInputOf(form) {
+function quoteInputOf(form, samplePrice) {
   const f = form || {};
   const pos = (v) => Number(v) > 0 ? Number(v) : 0;
-  return { sewMin: Number(f.sewMin) || 0, secondaryYen: pos(f.secondaryYen), secondaryNote: (f.secondaryNote || "").trim(), lotQty: pos(f.lotQty), patternCutYen: pos(f.patternCutYen) };
+  // samplePrice はサンプル代（1着あたり）。見積もり欄ではなくサンプルの欄にあるので、別の引数で受け取る
+  return { sewMin: Number(f.sewMin) || 0, secondaryYen: pos(f.secondaryYen), secondaryNote: (f.secondaryNote || "").trim(), lotQty: pos(f.lotQty), patternCutYen: pos(f.patternCutYen), samplePrice: pos(samplePrice) };
 }
-// 量産見積もり（1着あたり）。input は数値の sewMin（分/着）・secondaryYen（2次加工 円/着）・lotQty（想定枚数）・patternCutYen（柄合わせ裁断の上乗せ 円/着）。
+// 量産見積もり（1着あたり）。input は数値の sewMin（分/着）・secondaryYen（2次加工 円/着）・lotQty（想定枚数）・patternCutYen（柄合わせ裁断の上乗せ 円/着）・samplePrice（サンプル代 円/着）。
 // 縫製時間が 1 分未満・数値でないときは null。内訳は丸めず、丸めは単価の1回だけ。
-// noLot は「枚数未入力のため割増なし」（100枚以上と同じ扱い）
+// noLot は「枚数未入力のため割増なし」（100枚以上と同じ扱い）。
+// 10枚以下はサンプル代がそのまま単価（bySample）。サンプル代が無ければ unitPrice は null で needSamplePrice が true
 function calcMassQuote(input, settings) {
   const sewMin = input ? input.sewMin : null;
   if (typeof sewMin !== "number" || !Number.isFinite(sewMin) || sewMin < 1) return null;
   const sew = sewMin * settings.yenPerMin;
   const noLot = !(input.lotQty > 0);
-  const lotPct = lotUpPct(input.lotQty, settings.lotTiers);
-  const lotUp = sew * lotPct / 100; // 割増は縫製料金だけ
-  const cutBase = sew * settings.cutPct / 100; // 裁断・仕上げは割増前の縫製料金に掛ける
+  const step = lotStepOf(input.lotQty);
+  const cutBase = sew * settings.cutPct / 100; // 裁断・仕上げは縫製料金に掛ける
   // 社長決定 2026-12-31: ロットの裁断賃合計が判定額に満たないときは裁断率を cutLowPct にする（枚数未入力なら通常の率）
   const cutTotal = noLot ? 0 : cutBase * input.lotQty;
   const cutLow = !noLot && settings.cutMinTotal > 0 && Math.round(cutTotal * 100) / 100 < settings.cutMinTotal; // 計算誤差は 0.01 円で丸めて比べる
   const cutPctUsed = cutLow ? settings.cutLowPct : settings.cutPct;
   const cutStd = sew * cutPctUsed / 100; // 柄合わせの上乗せを除いた裁断賃
-  const patternCut = Number(input.patternCutYen) > 0 ? Number(input.patternCutYen) : 0; // 社長指示 2026-12-31: 柄合わせは無条件で上乗せ（割増の対象外）
+  const patternCut = Number(input.patternCutYen) > 0 ? Number(input.patternCutYen) : 0; // 社長指示 2026-12-31: 柄合わせは無条件で上乗せ（全体の割増・段の倍率の対象外）
   const cut = cutStd + patternCut;
   const finish = sew * settings.finishPct / 100;
   const secondary = Number(input.secondaryYen) > 0 ? Number(input.secondaryYen) : 0; // 2次加工は割増の対象外
-  const raw = sew + lotUp + cut + finish + secondary;
-  return { sew: sew, lotPct: lotPct, lotUp: lotUp, cut: cut, cutBase: cutBase, cutStd: cutStd, cutPctUsed: cutPctUsed, patternCut: patternCut, cutLow: cutLow, cutTotal: cutTotal, finish: finish, secondary: secondary, raw: raw, unitPrice: roundUp10(raw), noLot: noLot };
+  const subtotal = sew + cutStd + finish; // 割増を掛ける合計（柄合わせは含めない）
+  const markup = subtotal * settings.markupPct / 100; // 全体の割増。枚数に関係なく必ず掛ける
+  const base = { sew: sew, cutBase: cutBase, cutStd: cutStd, cutPctUsed: cutPctUsed, cutLow: cutLow, cutTotal: cutTotal, patternCut: patternCut, cut: cut, finish: finish, subtotal: subtotal, markup: markup, secondary: secondary, noLot: noLot };
+  if (step === null) {
+    // サンプル相当: サンプル代をそのまま単価にする（丸めない。2次加工・柄合わせは足さない）
+    const samplePrice = Number(input.samplePrice) > 0 ? Number(input.samplePrice) : 0;
+    const price = samplePrice || null;
+    return Object.assign(base, { lotStep: null, lotMul: null, lotUp: 0, bySample: true, samplePrice: samplePrice, raw: price, unitPrice: price, needSamplePrice: !samplePrice });
+  }
+  const lotMul = lotMulOf(input.lotQty, settings.lotStepPct); // 段の倍率
+  const lotUp = (subtotal + markup) * (lotMul - 1);
+  const raw = subtotal + markup + lotUp + patternCut + secondary; // 2次加工・柄合わせはそのまま足す
+  return Object.assign(base, { lotStep: step, lotMul: lotMul, lotUp: lotUp, raw: raw, unitPrice: roundUp10(raw), bySample: false, samplePrice: 0, needSamplePrice: false });
 }
-// ロット別の単価表。各区分の上限枚数と、最後の区分の上限+1枚（既定なら100枚）で計算する。
+// ロット別の単価表。lotTableRows() の各段で計算する。サンプル相当の行はサンプル代（無ければ null）。
 // 見積もりできない入力（縫製時間なし）のときは空配列
 function lotPriceTable(input, settings) {
   if (!calcMassQuote(input, settings)) return [];
-  const tiers = settings.lotTiers;
-  const rows = tiers.map((t, i) => ({
-    label: i === 0 ? t.maxQty + "枚以下" : (tiers[i - 1].maxQty + 1) + "〜" + t.maxQty + "枚",
-    qty: t.maxQty,
+  return lotTableRows().map((r) => Object.assign(r, {
+    unitPrice: r.sample
+      ? (Number(input.samplePrice) > 0 ? Number(input.samplePrice) : null)
+      : calcMassQuote(Object.assign({}, input, { lotQty: r.qty }), settings).unitPrice,
   }));
-  const over = tiers[tiers.length - 1].maxQty + 1;
-  rows.push({ label: over + "枚以上", qty: over });
-  return rows.map((r) => Object.assign(r, { unitPrice: calcMassQuote(Object.assign({}, input, { lotQty: r.qty }), settings).unitPrice }));
 }
 // 保存されている係数（data.mqSettings.quote）に既定値を重ねて返す。数値でない値・負の値は既定値に戻す。
 // 返り値は毎回新しいオブジェクト（見積もりに写しとして保存しても、既定値と共有しない）
@@ -442,36 +492,23 @@ function quoteSettingsOf(data) {
   const saved = (data && data.mqSettings && data.mqSettings.quote) || {};
   const isNum = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
   const pick = (key) => isNum(saved[key]) ? saved[key] : QUOTE_DEFAULTS[key];
-  const t = saved.lotTiers;
-  const tiersOk = Array.isArray(t) && t.length === 4 && t.every((x) => x && isNum(x.maxQty) && isNum(x.pct));
   return {
     yenPerMin: saved.yenPerMin > 0 ? pick("yenPerMin") : QUOTE_DEFAULTS.yenPerMin,
     cutPct: pick("cutPct"),
     finishPct: pick("finishPct"),
     cutMinTotal: pick("cutMinTotal"),
     cutLowPct: pick("cutLowPct"),
-    lotTiers: (tiersOk ? t : QUOTE_DEFAULTS.lotTiers).map((x) => ({ maxQty: x.maxQty, pct: x.pct })),
+    markupPct: isMarkupPct(saved.markupPct) ? saved.markupPct : QUOTE_DEFAULTS.markupPct,
+    lotStepPct: isLotStepPct(saved.lotStepPct) ? saved.lotStepPct : QUOTE_DEFAULTS.lotStepPct, // 以前の lotTiers が保存されていても読まない（係数を保存し直すまで残るが、使わない）
   };
 }
-// 品番ごとのロット割増率の上書き（社長決定 2026-12-31）。枚数の境界は全体設定のまま、率だけを差し替えた新しい settings を返す。
-// lotPcts の 0〜200 の数値でない段は設定の値のまま。上書きする段が1つも無ければ settings をそのまま返す
-function quoteSettingsFor(settings, lotPcts) {
-  const ok = (v) => typeof v === "number" && v >= 0 && v <= 200;
-  if (!Array.isArray(lotPcts) || !lotPcts.some(ok)) return settings;
-  return Object.assign({}, settings, { lotTiers: settings.lotTiers.map((t, i) => ({ maxQty: t.maxQty, pct: ok(lotPcts[i]) ? lotPcts[i] : t.pct })) });
-}
-// 編集中の割増率（文字列の配列）を数値にする。空欄・0〜200 の範囲外の段は null、全段が null なら上書きなし（null）
-function lotPctsOf(form) {
-  const list = form && form.lotPcts;
-  if (!Array.isArray(list)) return null;
-  const nums = list.map((v) => {
-    const n = String(v === undefined || v === null ? "" : v).trim() === "" ? NaN : Number(v);
-    return n >= 0 && n <= 200 ? n : null;
-  });
-  return nums.some((n) => n !== null) ? nums : null;
+// 品番ごとの段ごとの割増の上書き。lotStepPct が 0〜100 の数値なら差し替えた新しい settings、
+// そうでなければ settings をそのまま返す
+function quoteSettingsFor(settings, lotStepPct) {
+  return isLotStepPct(lotStepPct) ? Object.assign({}, settings, { lotStepPct: lotStepPct }) : settings;
 }
 // 設定画面の入力（文字列）を数値にして検証する。
-// form は yenPerMin・cutPct・finishPct・cutMinTotal・cutLowPct と、4段の lotTiers（各 maxQty・pct）。
+// form は yenPerMin・cutPct・finishPct・cutMinTotal・cutLowPct と、全体の割増 markupPct・段ごとの割増 lotStepPct。
 // 返り値は settings を持つオブジェクト、不正なら error を持つオブジェクト
 function parseQuoteSettings(form) {
   const f = form || {};
@@ -485,12 +522,11 @@ function parseQuoteSettings(form) {
   if (!(Number.isInteger(cutMinTotal) && cutMinTotal >= 0)) return { error: "裁断賃の割増判定額は0以上の整数で入力してください（0なら判定しません）" };
   const cutLowPct = num(f.cutLowPct);
   if (!isPct(cutLowPct)) return { error: "判定額未満のときの裁断率は0〜200%で入力してください" };
-  if (!Array.isArray(f.lotTiers) || f.lotTiers.length !== 4) return { error: "ロット割増は4段すべて入力してください" };
-  const lotTiers = f.lotTiers.map((t) => ({ maxQty: num(t && t.maxQty), pct: num(t && t.pct) }));
-  if (!lotTiers.every((t) => Number.isInteger(t.maxQty) && t.maxQty >= 1)) return { error: "ロット割増の枚数は1以上の整数で入力してください" };
-  if (!lotTiers.every((t) => isPct(t.pct))) return { error: "ロット割増の率は0〜200%で入力してください" };
-  if (!lotTiers.every((t, i) => i === 0 || t.maxQty > lotTiers[i - 1].maxQty)) return { error: "ロット割増の枚数は上の段から小さい順に入力してください" };
-  return { settings: { yenPerMin: yenPerMin, cutPct: cutPct, finishPct: finishPct, cutMinTotal: cutMinTotal, cutLowPct: cutLowPct, lotTiers: lotTiers } };
+  const markupPct = num(f.markupPct);
+  if (!isMarkupPct(markupPct)) return { error: "全体の割増は0〜200%で入力してください" };
+  const lotStepPct = num(f.lotStepPct);
+  if (!isLotStepPct(lotStepPct)) return { error: "段ごとの割増は0〜100%で入力してください" };
+  return { settings: { yenPerMin: yenPerMin, cutPct: cutPct, finishPct: finishPct, cutMinTotal: cutMinTotal, cutLowPct: cutLowPct, markupPct: markupPct, lotStepPct: lotStepPct } };
 }
 // 量産に使う品番。空ならサンプル品番をそのまま使う
 function massPartNoOf(sample) {
@@ -518,14 +554,20 @@ function quoteDiffRows(sample, parts, summaryById) {
 // サンプルの見積もり欄（文字列）が、保存済みの massQuote の入力と同じかどうか。
 // 同じなら保存時の値（係数・単価・日付）をそのまま残す。備考だけ直したときに単価が変わらないようにするため。
 // 数値は数値で、内容欄は前後の空白を除いて比べる（"30.0" と 30、"0" と空欄は同じ）
-function quoteInputUnchanged(mq, form) {
+function quoteInputUnchanged(mq, form, samplePrice) {
   if (!mq) return false;
-  const a = quoteInputOf(form);
+  const a = quoteInputOf(form, samplePrice);
   const num = (v) => Number(v) || 0;
-  // 品番ごとの割増率。空欄の段（null＝設定の値）と 0% は別のものとして扱う
-  const p = mq.lotPcts || null, f = lotPctsOf(form);
-  const samePcts = !p || !f ? !p && !f : p.length === f.length && p.every((x, i) => (x === null) === (f[i] === null) && num(x) === num(f[i]));
-  return samePcts
+  const legacy = isLegacyLotQuote(mq);
+  // 品番ごとの上書き。以前の方式の見積もりに残る lotPcts は引き継がないので、上書き欄が空欄なら「変更なし」
+  const p = legacy ? null : (typeof mq.lotStepPct === "number" ? mq.lotStepPct : null);
+  const sameStep = p === lotStepPctOf(form);
+  // サンプル代が単価になる見積もり（10枚以下）だけ、サンプル代の変更も見る。
+  // 11枚以上と以前の方式の見積もりはサンプル代を使わないので、変えても保存時の値を残す
+  const usesSample = !legacy && !!(mq.bySample || (mq.lotQty > 0 && mq.lotQty <= LOT_SAMPLE_MAX));
+  const sameSample = !usesSample || a.samplePrice === num(mq.samplePrice);
+  return sameStep
+    && sameSample
     && a.sewMin === num(mq.sewMin)
     && a.secondaryYen === num(mq.secondaryYen)
     && a.secondaryNote === (mq.secondaryNote || "").trim()
@@ -535,15 +577,53 @@ function quoteInputUnchanged(mq, form) {
 // 見積もり欄が、見積もりを持たないサンプルを開いたときの初期値のまま（縫製時間は massEstMin、他は空欄）かどうか
 function quoteUntouched(part, form) {
   const f = form || {};
-  return (f.sewMin || "") === String((part && part.massEstMin) || "") && !f.secondaryYen && !f.secondaryNote && !f.lotQty && !f.patternCutYen && !f.lotPcts;
+  return (f.sewMin || "") === String((part && part.massEstMin) || "") && !f.secondaryYen && !f.secondaryNote && !f.lotQty && !f.patternCutYen && (f.lotStepPct === undefined || f.lotStepPct === null || String(f.lotStepPct).trim() === "");
 }
 // 係数の表示用の文字列
 function quoteCoefText(s) {
+  if (!s || s.yenPerMin === undefined) return ""; // 係数の無い古い見積もりは出さない
   // 判定額か裁断率が無い（以前の見積もり）・判定額が 0 のときは出さない
   return s.yenPerMin + "円/分・裁断" + s.cutPct + "%・仕上げ" + s.finishPct + "%" + (s.cutMinTotal > 0 && s.cutLowPct !== undefined ? "・" + s.cutMinTotal.toLocaleString() + "円未満は裁断" + s.cutLowPct + "%" : "");
 }
-function quoteTiersText(s) {
-  return (s.lotTiers || []).map((t) => t.maxQty + "枚以下" + t.pct + "%").join("・");
+// 全体の割増と段ごとの割増の表示用の文字列。以前の方式の見積もりの係数は、帯ごとの率を今までの文言で出す
+function quoteLotText(s) {
+  if (!s) return "";
+  if (s.lotStepPct !== undefined) return "全体の割増 " + (s.markupPct === undefined ? 0 : s.markupPct) + "%・段ごとの割増 " + s.lotStepPct + "%";
+  return s.lotTiers ? s.lotTiers.map((t) => t.maxQty + "枚以下" + t.pct + "%").join("・") : "";
+}
+// 以前の方式（全体の割増なし・枚数の帯ごとの率）で計算した見積もりか。保存した係数に lotStepPct が無ければ以前の方式
+function isLegacyLotQuote(q) {
+  return !!(q && !(q.settings && q.settings.lotStepPct !== undefined));
+}
+// 段ごとの割増の「100枚以上の単価に対する倍率」の要約。設定画面とサンプル編集の上書き欄で同じ形で出す。値が不正なら ""
+function lotMulSample(lotStepPct) {
+  if (!isLotStepPct(lotStepPct)) return "";
+  const rows = lotTableRows().filter((r) => !r.sample && lotStepOf(r.qty) > 0).reverse(); // 枚数の多い段から
+  return "100枚以上の単価に対する倍率　" + rows.map((r) => r.label + " " + lotMulOf(r.qty, lotStepPct).toFixed(2) + "倍").join(" ・ ");
+}
+// 保存済みの massQuote を内訳表示の形にする。金額は保存値のまま出し、計算し直さない。
+// 以前の方式の見積もりは全体の割増の項目が無く、小ロット割増は率（lotUp ÷ sew）で表示する
+function savedQuoteView(q) {
+  const legacy = isLegacyLotQuote(q);
+  const s = q.settings || {}; // 係数の無い古い見積もりでも落ちないようにする
+  return {
+    sew: q.sew, sewMin: q.sewMin, yenPerMin: s.yenPerMin, finishPct: s.finishPct,
+    cutStd: q.cutStd === undefined ? (q.cut || 0) - (q.patternCut || 0) : q.cutStd, // cutStd の無い以前の見積もりは、裁断の合計から柄合わせを除く
+    cutPctUsed: q.cutPctUsed, cutLow: q.cutLow, cutTotal: (q.cutBase || 0) * (q.lotQty || 0), cutMinTotal: s.cutMinTotal,
+    finish: q.finish, subtotal: q.subtotal, markup: q.markup, markupPct: s.markupPct,
+    bySample: !!q.bySample, samplePrice: q.samplePrice, lotStep: q.lotStep, lotMul: q.lotMul, lotStepPct: s.lotStepPct,
+    lotUp: q.lotUp, lotPct: legacy ? (q.sew > 0 ? (q.lotUp || 0) / q.sew * 100 : 0) : undefined,
+    patternCut: q.patternCut, secondary: q.secondaryYen, secondaryNote: q.secondaryNote, unitPrice: q.unitPrice,
+    noLot: !(q.lotQty > 0), lotQty: q.lotQty, legacyLot: legacy,
+  };
+}
+// 未保存の計算結果（calcMassQuote の返り値）に、内訳表示で使う入力と係数を足す
+function calcQuoteView(calc, input, settings, secondaryNote) {
+  return Object.assign({}, calc, {
+    secondaryNote: secondaryNote, lotQty: input.lotQty, sewMin: input.sewMin,
+    yenPerMin: settings.yenPerMin, finishPct: settings.finishPct, markupPct: settings.markupPct, cutMinTotal: settings.cutMinTotal,
+    lotStepPct: settings.lotStepPct, // bySample・samplePrice・needSamplePrice は calc の値をそのまま使う
+  });
 }
 function pushPending(body) { const l = loadPending(); l.push({ body: body, ts: Date.now() }); storePending(l); try { window.dispatchEvent(new CustomEvent("iquta-pending")); } catch (e) {} }
 async function gasPostRaw(body) {
@@ -2188,16 +2268,17 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
   }
 
   function openSampleNew() {
-    set({ sampleForm: { id: null, partNo: "", massPartNo: "", partName: "", brandId: "", qty: "", samplePrice: "", actualHours: "", massEstMin: "", assignee: "サンプルチーム", tantousha: "", note: "", workMonth: today().slice(0, 7), deadline: "", closedAt: null, quote: { sewMin: "", secondaryYen: "", secondaryNote: "", lotQty: "", patternCutYen: "", lotPcts: null, recalc: false } }, screen: "sample_edit" });
+    set({ sampleForm: { id: null, partNo: "", massPartNo: "", partName: "", brandId: "", qty: "", samplePrice: "", actualHours: "", massEstMin: "", assignee: "サンプルチーム", tantousha: "", note: "", workMonth: today().slice(0, 7), deadline: "", closedAt: null, quote: { sewMin: "", secondaryYen: "", secondaryNote: "", lotQty: "", patternCutYen: "", lotStepPct: null, recalc: false } }, screen: "sample_edit" });
   }
 
   function openSampleEdit(part) {
+    // 以前の方式の見積もりの lotPcts（4段の上書き）は引き継がず、上書き欄は閉じた状態にする
     // 量産見積もり欄は保存済みの massQuote から復元する。未保存なら縫製時間に massEstMin を入れておく
     const q = part.massQuote;
     const str = (v) => v ? String(v) : "";
     const quote = q
-      ? { sewMin: str(q.sewMin), secondaryYen: str(q.secondaryYen), secondaryNote: q.secondaryNote || "", lotQty: str(q.lotQty), patternCutYen: str(q.patternCutYen), lotPcts: q.lotPcts ? q.lotPcts.map((v) => v === null ? "" : String(v)) : null, recalc: false }
-      : { sewMin: str(part.massEstMin), secondaryYen: "", secondaryNote: "", lotQty: "", patternCutYen: "", lotPcts: null, recalc: false };
+      ? { sewMin: str(q.sewMin), secondaryYen: str(q.secondaryYen), secondaryNote: q.secondaryNote || "", lotQty: str(q.lotQty), patternCutYen: str(q.patternCutYen), lotStepPct: typeof q.lotStepPct === "number" ? String(q.lotStepPct) : null, recalc: false }
+      : { sewMin: str(part.massEstMin), secondaryYen: "", secondaryNote: "", lotQty: "", patternCutYen: "", lotStepPct: null, recalc: false };
     set({ sampleForm: { id: part.id, partNo: part.partNo || "", massPartNo: part.massPartNo || "", partName: part.partName || "", brandId: part.brandId || "", qty: part.qty || "", samplePrice: part.unitPrice || "", actualHours: part.actualHours || "", massEstMin: part.massEstMin || "", assignee: part.assignee || "サンプルチーム", tantousha: part.tantousha || "", note: part.note || "", workMonth: part.workMonth || today().slice(0, 7), deadline: part.deadline || "", closedAt: part.closedAt || null, quote: quote }, screen: "sample_edit" });
   }
 
@@ -2206,32 +2287,37 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
   function saveSample(thenCreatePart) {
     const f = ui.sampleForm;
     if (!f.partNo) return;
+    if (lotStepPctInvalid(f.quote)) return; // 品番ごとの段ごとの割増が 0〜100 でない（欄の赤字のとおり保存しない。黙って全体の係数で計算し直さないため）
     const createPart = thenCreatePart === true; // 「保存する」は onClick にそのまま渡されてイベントが入るので、true のときだけ
     const afterSave = (saved) => { if (createPart) { set({ sampleForm: null }); openAddPartFromSample(saved); } else set({ sampleForm: null, screen: "sample_list" }); };
     // 量産見積もりは「保存した時点の値」（入力・係数・結果・担当者名・日付）を持つ。縫製時間が無ければ持たない
     const qf = f.quote || {};
-    const input = quoteInputOf(qf);
+    const input = quoteInputOf(qf, f.samplePrice);
     const sewMin = input.sewMin;
-    const lotPcts = lotPctsOf(qf);
-    const settings = quoteSettingsFor(quoteSettingsOf(data), lotPcts); // この品番の割増率の上書きを反映した係数
+    const lotStepPct = lotStepPctOf(qf);
+    const settings = quoteSettingsFor(quoteSettingsOf(data), lotStepPct); // この品番の段ごとの割増の上書きを反映した係数
     const calc = calcMassQuote(input, settings);
     const part = f.id ? data.parts.find((p) => p.id === f.id) : null;
     const prev = part ? part.massQuote : null;
     const tantousha = (f.tantousha || "").trim();
     const massPartNo = (f.massPartNo || "").trim() || null; // 空ならサンプル品番を量産でも使う
     let massQuote;
-    if (prev && !qf.recalc && quoteInputUnchanged(prev, qf)) {
+    if (prev && !qf.recalc && quoteInputUnchanged(prev, qf, f.samplePrice)) {
       // 入力が同じで計算し直しの指定も無ければ、単価・係数・日付は保存時のまま（係数を変えた後に備考だけ直しても単価が変わらない）。
       // 担当者名だけは今の値を写す（§7-14）
       massQuote = Object.assign({}, prev, { tantousha: tantousha });
     } else if (!prev && !qf.recalc && quoteUntouched(part, qf)) {
       // 見積もりの無い旧サンプルで欄に触っていないときは作らない。備考を直しただけで、今の係数の単価が記録されないようにする
       massQuote = null;
+    } else if (calc && calc.needSamplePrice) {
+      // 10枚以下でサンプル代が無いときは単価が出ないので、見積もりは作らない。保存済みがあれば残す
+      massQuote = prev || null;
     } else {
       // 見積もりが無い・入力が変わった・計算し直しの指定があるときは、今の係数・担当者名・今日の日付で作る
       massQuote = calc ? Object.assign({}, input, {
         settings: settings, sew: calc.sew, lotUp: calc.lotUp, cut: calc.cut, cutBase: calc.cutBase, cutStd: calc.cutStd, cutPctUsed: calc.cutPctUsed, cutLow: calc.cutLow, patternCut: calc.patternCut, finish: calc.finish, unitPrice: calc.unitPrice,
-        lotPcts: lotPcts, tantousha: tantousha, at: today(),
+        subtotal: calc.subtotal, markup: calc.markup, lotStep: calc.lotStep, lotMul: calc.lotMul, bySample: calc.bySample, samplePrice: calc.samplePrice, // samplePrice はサンプル代を使ったときだけ金額（他は 0）
+        lotStepPct: lotStepPct, tantousha: tantousha, at: today(), // lotStepPct は品番ごとの上書きが無ければ null
       }) : null;
     }
     if (f.id) {
@@ -2267,29 +2353,39 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
   // 量産見積もりの内訳と1枚単価（編集中の計算結果と、保存済みの見積もりの両方で使う）
   function quoteBreakdownEl(v) {
     const yen = (n) => Math.round(n || 0).toLocaleString() + "円";
+    const subNote = { fontSize: 11, color: "var(--soft)", textAlign: "right" }; // 単価の下の小さい注記
     const line = (label, n) => React.createElement("div", { style: Object.assign({}, st.previewRow, { gap: 8 }) },
       React.createElement("span", { style: { minWidth: 0, overflowWrap: "anywhere" } }, label),
       React.createElement("span", { style: { color: "var(--ink)", whiteSpace: "nowrap" } }, yen(n)));
+    // 単価の行。金額が無い（サンプル代が未入力）ときは「—」
+    const priceLine = (n) => React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline", borderTop: "1px solid var(--line)", paddingTop: 8, marginTop: 6 } },
+      React.createElement("span", { style: { fontSize: 13, fontWeight: 700 } }, "1枚単価"),
+      React.createElement("b", { style: { fontSize: 24, color: "var(--iquta)" } }, n === null ? "—" : yen(n))
+    );
+    // 10枚以下（サンプル代を使う）は内訳の行が無く、単価と注記だけ
+    if (v.needSamplePrice) return React.createElement("div", null,
+      priceLine(null),
+      React.createElement("div", { style: subNote }, LOT_SAMPLE_MAX + "枚以下はサンプル代を使います。上の「サンプル代」を入れてください"));
+    if (v.bySample) return React.createElement("div", null,
+      priceLine(v.samplePrice),
+      React.createElement("div", { style: subNote }, LOT_SAMPLE_MAX + "枚以下はサンプル代をそのまま使います"));
+    // 行の並びは指示書 §5-3。各行は表示のときだけ四捨五入する
+    const pct = (label, p) => p === undefined ? label : label + "（" + p + "%）";
+    // 小ロット割増の行。以前の方式は帯の上限が100枚を超えていたこともあるので、割増の額があれば出す
+    const showLot = v.legacyLot ? v.lotUp > 0 : !v.noLot && v.lotStep > 0;
     return React.createElement("div", null,
-      line("縫製", v.sew),
-      line("ロット割増（" + v.lotPct + "%）", v.lotUp),
-      // cutStd の無い以前の見積もりは、裁断の合計から柄合わせの上乗せ（次の行）を除いた額を出す
-      line(v.cutLow ? "裁断（" + v.cutPctUsed + "%・裁断合計 " + yen(v.cutTotal) + " < " + yen(v.cutMinTotal) + "のため）" : "裁断", v.cutStd === undefined ? (v.cut || 0) - (v.patternCut || 0) : v.cutStd),
-      v.patternCut > 0 && line("柄合わせ裁断 上乗せ", v.patternCut),
-      line("仕上げ", v.finish),
-      line("2次加工" + (v.secondaryNote ? "（" + v.secondaryNote + "）" : ""), v.secondary),
-      React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline", borderTop: "1px solid var(--line)", paddingTop: 8, marginTop: 6 } },
-        React.createElement("span", { style: { fontSize: 13, fontWeight: 700 } }, "1枚単価"),
-        React.createElement("b", { style: { fontSize: 24, color: "var(--iquta)" } }, yen(v.unitPrice))
-      ),
-      v.noLot && React.createElement("div", { style: { fontSize: 11, color: "var(--soft)", textAlign: "right" } }, "枚数未入力のため割増なし")
+      line(v.sewMin && v.yenPerMin ? "縫製（" + v.sewMin + "分 × " + v.yenPerMin + "円）" : "縫製", v.sew),
+      line(v.cutLow && v.cutPctUsed !== undefined ? "裁断（" + v.cutPctUsed + "%・裁断合計 " + yen(v.cutTotal) + " < " + yen(v.cutMinTotal) + "のため）" : pct("裁断", v.cutPctUsed), v.cutStd),
+      line(pct("仕上げ", v.finishPct), v.finish),
+      typeof v.markup === "number" && line(pct("全体の割増", v.markupPct), v.markup), // 以前の方式の見積もりには無い
+      showLot && line("小ロット割増（" + (v.legacyLot ? v.lotQty + "枚・" + Math.round(v.lotPct * 10) / 10 + "%" : lotStepLabel(v.lotStep) + "・" + v.lotMul.toFixed(2) + "倍") + "）", v.lotUp),
+      v.patternCut > 0 && line("柄合わせ裁断", v.patternCut),
+      v.secondary > 0 && line("2次加工" + (v.secondaryNote ? "（" + v.secondaryNote + "）" : ""), v.secondary),
+      priceLine(v.unitPrice || 0),
+      v.noLot && React.createElement("div", { style: subNote }, "枚数未入力のため割増なし"),
+      v.legacyLot && React.createElement("div", { style: subNote }, "以前の方式で計算した見積もりです。サンプル編集で枚数を変えるか『今の係数で計算し直す』を押すと、今の方式で計算し直します")
     );
   }
-  // 保存済みの massQuote を内訳表示の形にする
-  function savedQuoteView(q) {
-    return { sew: q.sew, lotPct: lotUpPct(q.lotQty, q.settings.lotTiers), lotUp: q.lotUp, cut: q.cut, cutBase: q.cutBase, cutStd: q.cutStd, cutPctUsed: q.cutPctUsed, cutLow: q.cutLow, patternCut: q.patternCut, cutTotal: (q.cutBase || 0) * (q.lotQty || 0), cutMinTotal: q.settings.cutMinTotal, finish: q.finish, secondary: q.secondaryYen, secondaryNote: q.secondaryNote, unitPrice: q.unitPrice, noLot: !(q.lotQty > 0) };
-  }
-
   function toggleSampleDone(part) {
     const updated = Object.assign({}, part, { closedAt: part.closedAt ? null : today() });
     const nd = Object.assign({}, data, { parts: data.parts.map((p) => p.id === part.id ? updated : p) });
@@ -4920,9 +5016,12 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
             React.createElement("div", { style: { fontSize: 12, color: "var(--soft)", marginBottom: 8 } }, "縫製 " + q.sewMin + "分/着・想定 " + (q.lotQty ? q.lotQty.toLocaleString() + "枚" : "未入力")),
             quoteBreakdownEl(savedQuoteView(q)),
             React.createElement("div", { style: { fontSize: 11, color: "var(--soft)", marginTop: 10, lineHeight: 1.7 } },
-              "係数：" + quoteCoefText(q.settings),
+              quoteCoefText(q.settings) ? "係数：" + quoteCoefText(q.settings) + (quoteLotText(q.settings) ? "・" + (isLegacyLotQuote(q) ? "割増 " : "") + quoteLotText(q.settings) : "") : "係数：記録なし", // 係数の無い古い見積もり
               React.createElement("br"),
-              q.lotPcts && React.createElement("div", null, "ロット割増：この品番の値 " + q.settings.lotTiers.map((t) => t.pct).join("/") + "%"),
+              typeof q.lotStepPct === "number"
+                ? React.createElement("div", null, "段ごとの割増：この品番の値 " + q.lotStepPct + "%")
+                // 以前の方式の見積もりは、保存されている値のまま今までの文言で出す
+                : (q.lotPcts && q.settings && Array.isArray(q.settings.lotTiers) ? React.createElement("div", null, "ロット割増：この品番の値 " + q.settings.lotTiers.map((t) => t.pct).join("/") + "%") : null),
               "担当者 " + (q.tantousha || "—") + "　保存日 " + (q.at ? q.at.replace(/-/g, "/") : "—"))
           ) : React.createElement("div", null,
             React.createElement("div", { style: st.empty }, "見積もりはまだありません"),
@@ -5061,20 +5160,23 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     const setSampleF = (patch) => set({ sampleForm: Object.assign({}, f, patch) });
     const actualPerUnit = (parseFloat(f.qty) > 0 && parseFloat(f.actualHours) > 0) ? (parseFloat(f.actualHours) * 60 / parseFloat(f.qty)) : 0;
     // 量産見積もり: 入力中の値を今の係数でその場で計算する
-    const qf = f.quote || { sewMin: "", secondaryYen: "", secondaryNote: "", lotQty: "", patternCutYen: "", lotPcts: null, recalc: false };
+    const qf = f.quote || { sewMin: "", secondaryYen: "", secondaryNote: "", lotQty: "", patternCutYen: "", lotStepPct: null, recalc: false };
     const setQuote = (patch) => setSampleF({ quote: Object.assign({}, qf, patch) });
     const baseSettings = quoteSettingsOf(data); // MQ設定の係数
-    const lotPcts = lotPctsOf(qf); // この品番の割増率の上書き（無ければ null）
-    const settings = quoteSettingsFor(baseSettings, lotPcts);
-    const qInput = quoteInputOf(qf);
+    const lotStepPct = lotStepPctOf(qf); // この品番の段ごとの割増の上書き（無ければ null）
+    const stepInvalid = lotStepPctInvalid(qf); // 上書き欄が 0〜100 でない（保存を止める）
+    const settings = quoteSettingsFor(baseSettings, lotStepPct);
+    const qInput = quoteInputOf(qf, f.samplePrice);
     const calc = calcMassQuote(qInput, settings);
     const table = lotPriceTable(qInput, settings);
     const saved = f.id ? sampleSummary.find((p) => p.id === f.id) : null; // 保存済みのサンプル
     const mq = saved && saved.massQuote;
-    const oldCoef = mq && (quoteCoefText(mq.settings) !== quoteCoefText(settings) || quoteTiersText(mq.settings) !== quoteTiersText(settings));
+    const oldCoef = mq && (quoteCoefText(mq.settings) !== quoteCoefText(settings) || quoteLotText(mq.settings) !== quoteLotText(settings));
     const linked = saved ? partSummary.filter((p) => p.sampleId === saved.id) : [];
     // 保存するときに保存時の値を残すか（残すなら画面にも保存時の単価を出す）
-    const keepSaved = !!mq && !qf.recalc && quoteInputUnchanged(mq, qf);
+    const keepSaved = !!mq && !qf.recalc && quoteInputUnchanged(mq, qf, f.samplePrice);
+    // 10枚以下でサンプル代が無い（単価が出ない）ので、保存しても保存済みの見積もりがそのまま残る状態
+    const keepOld = !!mq && !keepSaved && !!calc && calc.needSamplePrice;
     // 見積もりの無い旧サンプルで欄に触っていない（保存しても見積もりを作らない）
     const untouched = !mq && !qf.recalc && quoteUntouched(saved, qf);
     const tooShort = qInput.sewMin > 0 && qInput.sewMin < 1;
@@ -5145,47 +5247,51 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
             React.createElement(FormRow, { label: "2次加工の内容" }, React.createElement("input", { style: Object.assign({}, st.input, { minHeight: 44 }), placeholder: "プリーツ、刺しゅう など", "aria-label": "2次加工の内容", value: qf.secondaryNote, onChange: (e) => setQuote({ secondaryNote: e.target.value }) })),
             React.createElement(FormRow, { label: "柄合わせ裁断の上乗せ（円/着）" },
               quoteNum("patternCutYen", "柄合わせ裁断の上乗せ（円/着）", "柄合わせ裁断のときだけ"),
-              React.createElement("div", { style: note }, "入れた額をそのまま裁断賃に足します（枚数による割増は掛けません）")
+              React.createElement("div", { style: note }, "入れた額をそのまま単価に足します（全体の割増も枚数による割増も掛けません）")
             ),
             React.createElement(FormRow, { label: "想定枚数" }, quoteNum("lotQty", "想定枚数", "例: 50")),
-            qf.lotPcts
+            // 品番ごとの段ごとの割増（null なら欄を閉じて全体の設定を使う）
+            qf.lotStepPct !== null && qf.lotStepPct !== undefined
               ? React.createElement("div", { style: { marginBottom: 14 } },
-                  React.createElement("div", { style: { fontSize: 13, fontWeight: 700, marginBottom: 8 } }, "この品番のロット割増率"),
-                  baseSettings.lotTiers.map((t, i) => {
-                    const label = i === 0 ? t.maxQty + "枚以下" : (baseSettings.lotTiers[i - 1].maxQty + 1) + "〜" + t.maxQty + "枚";
-                    return React.createElement("div", { key: i, style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 8, fontSize: 13 } },
-                      React.createElement("span", { style: { flex: 1, minWidth: 0 } }, label),
-                      React.createElement("input", { style: Object.assign({}, st.input, { minHeight: 44, width: 110, flex: "none" }), type: "number", inputMode: "decimal", min: "0", max: "200", placeholder: String(t.pct), "aria-label": "割増率 " + label, value: qf.lotPcts[i], onChange: (e) => setQuote({ lotPcts: qf.lotPcts.map((v, j) => j === i ? e.target.value : v) }) }),
-                      React.createElement("span", { style: { flex: "none" } }, "%"));
-                  }),
-                  qf.lotPcts.some((v, i) => v !== "" && (!lotPcts || lotPcts[i] === null)) && React.createElement("div", { style: Object.assign({}, note, { color: "var(--aka)" }) }, "0〜200 でない欄は MQ設定の値で計算します"),
-                  React.createElement("button", { style: Object.assign({}, st.ghostBtn, { minHeight: 44, width: "100%" }), onClick: () => setQuote({ lotPcts: null }) }, "設定の値に戻す"),
-                  React.createElement("div", { style: note }, "枚数の境界は MQ設定の値です。ここで変えられるのは率だけです"))
-              : React.createElement("button", { style: Object.assign({}, st.ghostBtn, { minHeight: 44, width: "100%", marginBottom: 14 }), onClick: () => setQuote({ lotPcts: baseSettings.lotTiers.map((t) => String(t.pct)) }) }, "この品番だけ割増率を変える"),
+                  React.createElement("div", { style: { fontSize: 13, fontWeight: 700, marginBottom: 8 } }, "この品番の段ごとの割増（%）"),
+                  React.createElement("input", { style: Object.assign({}, st.input, { minHeight: 44 }), type: "number", inputMode: "decimal", min: "0", max: String(LOT_STEP_MAX), placeholder: String(baseSettings.lotStepPct), "aria-label": "段ごとの割増（この品番）", value: qf.lotStepPct, onChange: (e) => setQuote({ lotStepPct: e.target.value }) }),
+                  stepInvalid && React.createElement("div", { style: Object.assign({}, note, { color: "var(--aka)" }) }, "0〜100で入力してください（このままでは保存できません）"),
+                  // 倍率は入力中の値で出す。空欄なら全体の設定の値、範囲外なら出さない（lotMulSample が "" を返す）
+                  React.createElement("div", { style: Object.assign({}, note, { marginBottom: 8 }) }, lotMulSample(stepInvalid ? null : lotStepPct === null ? baseSettings.lotStepPct : lotStepPct)),
+                  React.createElement("button", { style: Object.assign({}, st.ghostBtn, { minHeight: 44, width: "100%" }), onClick: () => setQuote({ lotStepPct: null }) }, "全体の設定に戻す"))
+              : React.createElement("button", { style: Object.assign({}, st.ghostBtn, { minHeight: 44, width: "100%", marginBottom: 14 }), onClick: () => setQuote({ lotStepPct: "" }) }, "この品番だけ段ごとの割増を変える"),
             keepSaved
               ? quoteBreakdownEl(savedQuoteView(mq))
               : calc
-                ? quoteBreakdownEl(Object.assign({}, calc, { secondaryNote: qf.secondaryNote, cutMinTotal: settings.cutMinTotal }))
+                ? quoteBreakdownEl(calcQuoteView(calc, qInput, settings, qf.secondaryNote))
                 : React.createElement("div", { style: st.empty }, sewHint),
-            keepSaved && calc && calc.unitPrice !== mq.unitPrice && React.createElement("div", { style: Object.assign({}, note, { textAlign: "right" }) }, "今の係数なら " + calc.unitPrice.toLocaleString() + "円"),
-            !mq && calc && (untouched
+            keepSaved && calc && calc.unitPrice !== null && calc.unitPrice !== mq.unitPrice && React.createElement("div", { style: Object.assign({}, note, { textAlign: "right" }) }, "今の係数なら " + calc.unitPrice.toLocaleString() + "円"),
+            // 10枚以下でサンプル代が無いとき、保存済みの見積もりは計算し直せずそのまま残る（saveSample と同じ判定）
+            keepOld && React.createElement("div", { style: note }, "サンプル代が無いので計算し直せません。保存済みの見積もり（" + (mq.lotQty ? mq.lotQty.toLocaleString() + "枚・" : "") + mq.unitPrice.toLocaleString() + "円/着）をそのまま残します"),
+            !mq && calc && (calc.needSamplePrice
+              ? React.createElement("div", { style: note }, "サンプル代が無いので、この枚数では見積もりは保存されません")
+              : untouched
               ? React.createElement("div", { style: { marginTop: 8 } },
                   React.createElement("div", { style: note }, "見積もりとして保存するには、枚数を入れるか『この内容で見積もりを保存する』を押してください"),
                   React.createElement("button", { style: Object.assign({}, st.ghostBtn, { minHeight: 44, width: "100%", marginTop: 6 }), onClick: () => setQuote({ recalc: true }) }, "この内容で見積もりを保存する"))
               : React.createElement("div", { style: note }, "保存すると、この内容で見積もりが保存されます")),
-            React.createElement("div", { style: Object.assign({}, note, { textAlign: "right", marginTop: 12 }) }, (keepSaved && oldCoef ? "今の係数：" : "係数：") + quoteCoefText(settings) + (lotPcts ? "・割増 " + quoteTiersText(settings) + "（この品番の値）" : "")),
+            React.createElement("div", { style: Object.assign({}, note, { textAlign: "right", marginTop: 12 }) }, (keepSaved && oldCoef ? "今の係数：" : "係数：") + quoteCoefText(settings) + "・" + quoteLotText(settings) + (lotStepPct !== null ? "（この品番の値）" : "")),
             table.length > 0 && React.createElement("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: 13 } },
               React.createElement("thead", null, React.createElement("tr", null,
                 React.createElement("th", { style: { textAlign: "left", fontSize: 11, color: "var(--soft)", borderBottom: "1px solid var(--line)", padding: "4px 0" } }, "区分"),
                 React.createElement("th", { style: { textAlign: "right", fontSize: 11, color: "var(--soft)", borderBottom: "1px solid var(--line)", padding: "4px 0" } }, "1枚単価"))),
               React.createElement("tbody", null, table.map((r) => React.createElement("tr", { key: r.label },
                 React.createElement("td", { style: { padding: "5px 0", borderBottom: "1px solid var(--line-soft)" } }, r.label),
-                React.createElement("td", { style: { padding: "5px 0", borderBottom: "1px solid var(--line-soft)", textAlign: "right", fontWeight: 700 } }, r.unitPrice.toLocaleString() + "円"))))
+                React.createElement("td", { style: { padding: "5px 0", borderBottom: "1px solid var(--line-soft)", textAlign: "right", fontWeight: 700 } },
+                  r.unitPrice === null
+                    ? React.createElement("span", { style: { fontSize: 11, fontWeight: 400, color: "var(--soft)" } }, "サンプル代を入れると出ます")
+                    : r.unitPrice.toLocaleString() + "円"))))
             ),
+            table.length > 0 && React.createElement("div", { style: note }, "各段の上限の枚数（100枚以上は100枚）で計算しています。裁断賃の判定で段の途中の枚数は変わることがあるので、正確な単価は想定枚数に入れて確認してください"),
             // 保存済みの見積もりが今の係数と違うとき
             oldCoef && React.createElement("div", { style: Object.assign({}, note, { marginTop: 8 }) },
-              "保存時の係数：" + quoteCoefText(mq.settings) + (quoteTiersText(mq.settings) !== quoteTiersText(settings) ? "・割増 " + quoteTiersText(mq.settings) : "") + "（" + (mq.at || "").replace(/-/g, "/") + " 保存・" + mq.unitPrice.toLocaleString() + "円/着）",
-              qf.recalc
+              "保存時の係数：" + quoteCoefText(mq.settings) + (quoteLotText(mq.settings) !== quoteLotText(settings) ? "・" + (isLegacyLotQuote(mq) ? "割増 " : "") + quoteLotText(mq.settings) : "") + "（" + (mq.at || "").replace(/-/g, "/") + " 保存・" + mq.unitPrice.toLocaleString() + "円/着）",
+              qf.recalc && !keepOld
                 ? React.createElement("div", null, "保存すると今の係数で計算し直します")
                 : keepSaved && React.createElement("div", null,
                     React.createElement("div", null, "見積もりの入力を変えずに保存すると、保存時の単価のまま残ります"),
@@ -5193,7 +5299,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
           ),
           saved && React.createElement("div", { style: boxStyle },
             React.createElement("div", { style: boxTitle }, "つながり"),
-            React.createElement("button", { style: Object.assign({}, st.primaryBtn, { minHeight: 52, marginTop: 0 }), onClick: () => saveSample(true), disabled: saving || !f.partNo }, mq || qInput.sewMin >= 1 ? "この見積もりで量産品番を作る" : "量産品番を作る"),
+            React.createElement("button", { style: Object.assign({}, st.primaryBtn, { minHeight: 52, marginTop: 0 }), onClick: () => saveSample(true), disabled: saving || !f.partNo || stepInvalid || keepOld }, mq || (calc && !calc.needSamplePrice) ? "この見積もりで量産品番を作る" : "量産品番を作る"),
             React.createElement("div", { style: note }, "サンプルを保存してから、量産品番の登録画面に進みます"),
             React.createElement("div", { style: Object.assign({}, note, { overflowWrap: "anywhere" }) }, "量産品番：" + massPartNoOf(newFrom)),
             React.createElement("div", { style: { fontSize: 12, color: "var(--soft)", margin: "14px 0 6px" } }, "既存の量産品番をつなぐ"),
@@ -5226,7 +5332,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
             React.createElement("span", { style: { fontSize: 13, color: "#555" } }, "サンプル代合計"),
             React.createElement("b", null, "¥" + Math.round(parseFloat(f.samplePrice) * parseFloat(f.qty)).toLocaleString())
           ),
-          React.createElement("button", { style: Object.assign({}, st.primaryBtn, { opacity: f.partNo ? 1 : 0.35 }), disabled: !f.partNo, onClick: () => saveSample(false) }, "保存する")
+          React.createElement("button", { style: Object.assign({}, st.primaryBtn, { opacity: f.partNo && !stepInvalid ? 1 : 0.35 }), disabled: !f.partNo || stepInvalid, onClick: () => saveSample(false) }, "保存する")
         )
       ),
       React.createElement(SI)
@@ -6537,11 +6643,12 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     const cur = quoteSettingsOf(data);
     const qForm = ui.quoteForm || {
       yenPerMin: String(cur.yenPerMin), cutPct: String(cur.cutPct), finishPct: String(cur.finishPct), cutMinTotal: String(cur.cutMinTotal), cutLowPct: String(cur.cutLowPct),
-      lotTiers: cur.lotTiers.map((t) => ({ maxQty: String(t.maxQty), pct: String(t.pct) })),
+      markupPct: String(cur.markupPct), lotStepPct: String(cur.lotStepPct),
     };
     const setQForm = (patch) => set({ quoteForm: Object.assign({}, qForm, { error: "" }, patch), quoteSaved: false });
-    const setTier = (i, patch) => setQForm({ lotTiers: qForm.lotTiers.map((t, j) => j === i ? Object.assign({}, t, patch) : t) });
-    const qInputEl = (label, value, onChange) => React.createElement("input", { style: Object.assign({}, st.input, { minHeight: 44 }), type: "number", inputMode: "decimal", min: "0", "aria-label": label, value: value, onChange: (e) => onChange(e.target.value) });
+    const qInputEl = (label, value, onChange, max) => React.createElement("input", { style: Object.assign({}, st.input, { minHeight: 44 }), type: "number", inputMode: "decimal", min: "0", max: max, "aria-label": label, value: value, onChange: (e) => onChange(e.target.value) });
+    const formStep = lotStepPctOf(qForm); // 入力中の段ごとの割増（空欄なら保存中の値で倍率を出す。範囲外なら倍率は出さない）
+    const qNote = { fontSize: 11, color: "var(--soft)", marginTop: 4, lineHeight: 1.6 };
     const saveQuote = () => {
       const r = saveQuoteSettings(qForm);
       set({ quoteForm: r.error ? Object.assign({}, qForm, { error: r.error }) : null, quoteSaved: !r.error });
@@ -6573,18 +6680,19 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
             React.createElement("div", { style: { fontSize: 11, color: "var(--soft)", marginTop: 4, lineHeight: 1.6 } }, "ロットの裁断賃合計（通常の裁断率で計算）がこの額を下回ると、裁断率を下の値にします。0 なら判定しません")
           ),
           React.createElement(FormRow, { label: "判定額未満のときの裁断率（%）" }, qInputEl("判定額未満のときの裁断率（%）", qForm.cutLowPct, (v) => setQForm({ cutLowPct: v }))),
-          React.createElement(FormRow, { label: "ロット割増（縫製料金に上乗せ）" },
-            qForm.lotTiers.map((t, i) => React.createElement("div", { key: i, style: { display: "flex", alignItems: "center", gap: 6, marginBottom: 8, fontSize: 13, color: "var(--soft)" } },
-              React.createElement("div", { style: { flex: 1, minWidth: 0 } }, qInputEl((i + 1) + "段目の枚数", t.maxQty, (v) => setTier(i, { maxQty: v }))),
-              React.createElement("span", { style: { flex: "none" } }, "枚以下"),
-              React.createElement("div", { style: { flex: 1, minWidth: 0 } }, qInputEl((i + 1) + "段目の割増（%）", t.pct, (v) => setTier(i, { pct: v }))),
-              React.createElement("span", { style: { flex: "none" } }, "%")
-            ))
+          React.createElement(FormRow, { label: "全体の割増（%）" },
+            qInputEl("全体の割増（%）", qForm.markupPct, (v) => setQForm({ markupPct: v }), String(MARKUP_MAX)),
+            React.createElement("div", { style: qNote }, "縫製・裁断・仕上げの合計に、枚数に関係なく必ず掛けます。20 なら 1.2倍です")
+          ),
+          React.createElement(FormRow, { label: "段ごとの割増（%）" },
+            qInputEl("段ごとの割増（%）", qForm.lotStepPct, (v) => setQForm({ lotStepPct: v }), String(LOT_STEP_MAX)),
+            React.createElement("div", { style: qNote }, lotStepLabel(0) + "を基準に、" + LOT_STEP_MINS.slice(1).map((m, i) => lotStepLabel(i + 1)).join("、") + "と段が下がるごとに重ねて掛けます。25 なら 1.25倍ずつです。" + LOT_SAMPLE_MAX + "枚以下はサンプル代をそのまま使います"),
+            React.createElement("div", { style: qNote }, lotMulSample(lotStepPctInvalid(qForm) ? null : formStep === null ? cur.lotStepPct : formStep))
           ),
           qForm.error && React.createElement("div", { style: { color: "var(--aka)", fontSize: 13, fontWeight: 600, marginBottom: 10 } }, qForm.error),
           React.createElement("button", { style: Object.assign({}, st.primaryBtn, { minHeight: 48 }), onClick: saveQuote }, "係数を保存する"),
           ui.quoteSaved && React.createElement("div", { role: "status", style: { fontSize: 13, fontWeight: 600, marginTop: 8 } }, "係数を保存しました"),
-          React.createElement("div", { style: { fontSize: 11, color: "var(--soft)", marginTop: 10, lineHeight: 1.6 } }, "この係数はこれから計算する見積もりに使います。保存済みの見積もりは変わりません。品番ごとの割増率はサンプル編集で上書きできます（枚数の境界はここで決めた値）")
+          React.createElement("div", { style: { fontSize: 11, color: "var(--soft)", marginTop: 10, lineHeight: 1.6 } }, "この係数はこれから計算する見積もりに使います。保存済みの見積もりは変わりません。品番ごとの段ごとの割増はサンプル編集で上書きできます（全体の割増は品番ごとには変えられません）")
         )
       ),
       React.createElement(SI)
