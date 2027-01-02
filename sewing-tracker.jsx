@@ -48,6 +48,8 @@ const EMPTY_DATA = {
   parts: [], records: [], qtyRecords: [], members: [], vendors: [], brands: [], monthlyTargets: {}, saidanReports: [], koteiSheets: [], koteiRecords: [], companyCalendar: {},
   // MQ分析用の設定（閲覧コード・チーム別平均時給・段階2用の月次経費の入れ物）。未保存でも安全に動くよう空オブジェクトを既定にする
   mqSettings: {},
+  // 途中アラームの確認の記録（品番×段階ごとに1件）
+  alarmNotes: [],
 };
 
 // ── ガントチャート（生産スケジュール）────────────────────────────
@@ -234,6 +236,8 @@ function planHasData(plan) {
 
 const INIT_UI = {
   screen: "home", selectedTeam: null, userRole: null,
+  // 途中アラーム: alarmDlg は進み具合の入力欄（{ partId, level, ... }）、alarmNotice は作業記録の保存直後に出す1行、alarmAdminForm は管理者画面の目標表の編集中の値
+  alarmDlg: null, alarmNotice: null, alarmAdminForm: null,
   addPartForm: { partNo: "", partName: "", unitPrice: "", pleatsPrice: "", qty: "", estMinPerUnit: "", deadline: "", status: "未着手", note: "", assignee: "未割当", assigneeType: "team", vendorId: "", sellPrice: "", vendorPrice: "", brandId: "", workMonth: today().slice(0, 7), plan: emptyPlan(), sampleId: null },
   editPartForm: null,
   memberForm: { memberId: "", partId: "", hours: "", other: "", otherOn: false, date: today() },
@@ -986,6 +990,107 @@ function rateOf(recsArr, kersArr, parts, hasSheet) {
 function sewSalesOf(x) { return Math.max(0, (x.unitPrice || 0) - (x.pleatsPrice || 0)) * (x.qty || 0); }
 function sewRateOf(x) { return x.totalHours > 0 ? sewSalesOf(x) / x.totalHours : 0; }
 
+// ── 品番の途中アラーム（25%・50%・75%）────────────────────────────
+// 品番ごとに「想定する総作業時間 ＝ 縫製売上 ÷ チームの目標の時間あたり売上」を出し、
+// 実際の作業時間がその 25%・50%・75% に達したら知らせる。金額は画面に出さず、時間と割合だけを見せる。
+// 人を責めるための仕組みではない。言葉は「達しました」「確認待ち」だけにし、「遅れ」「未達」は使わない。
+// チームの目標の時間あたり売上（円）。年 → チーム → [1〜3月, 4〜6月, 7〜9月, 10〜12月]。null は「目標なし」。
+// 経営指針書に載せている数字で個人情報ではない。管理者が画面で書き換えると mqSettings.rateTargets に同じ形で保存され、そちらを優先する。
+const RATE_TARGETS_DEFAULT = {
+  "2027": {
+    "Aチーム": [1840, 1930, 2010, 2100],
+    "Bチーム": [2700, 2830, 2960, 3090],
+    "Cチーム": [2430, 2430, 2550, 2670],
+    "Dチーム": [null, 2700, 2920, 3130],
+    "サンプルチーム": [null, null, null, null],
+  },
+};
+// 想定時間がこれより短い品番は 50% の1回だけ知らせる（仮の値。リーダーと相談して決める予定）
+const ALARM_SMALL_PART_HOURS = 40;
+const ALARM_LEVELS = [25, 50, 75];
+const ALARM_NOTE_LABELS = { 25: "流れの確認", 50: "半分の確認", 75: "仕上がりの確認" };
+
+// "YYYY-MM-DD" → 四半期の番号（0〜3）。形が違う・月が不正なら null
+function quarterIndexOf(dateStr) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr || "");
+  if (!m) return null;
+  const mon = Number(m[2]);
+  if (!(mon >= 1 && mon <= 12)) return null;
+  return Math.floor((mon - 1) / 3);
+}
+// チームと日付から、その四半期の目標の時間あたり売上（円）を返す。無ければ null。
+// mqSettings.rateTargets にその年・そのチームの保存値があれば既定値より優先する
+function rateTargetOf(team, dateStr, mqSettings) {
+  const q = quarterIndexOf(dateStr);
+  if (q === null || !team) return null;
+  const year = dateStr.slice(0, 4);
+  const saved = (mqSettings && mqSettings.rateTargets) || {};
+  const row = (saved[year] && Array.isArray(saved[year][team])) ? saved[year][team]
+    : (RATE_TARGETS_DEFAULT[year] && RATE_TARGETS_DEFAULT[year][team]) || null;
+  if (!row) return null;
+  const v = Number(row[q]);
+  return (Number.isFinite(v) && v > 0) ? v : null;
+}
+// その品番を縫い始めた日（作業記録のうち一番早い日付）。記録が無ければ null
+function partStartDateOf(partId, records) {
+  let first = null;
+  (records || []).forEach(function (r) {
+    if (!r || r.partId !== partId || !r.date) return;
+    if (first === null || r.date < first) first = r.date;
+  });
+  return first;
+}
+// その品番の実際の作業時間。完了分析の totalHours と同じく hours の合計（工程外 otherHours も含む）
+function partHoursOf(partId, records) {
+  return (records || []).reduce(function (a, r) { return a + (r && r.partId === partId ? (Number(r.hours) || 0) : 0); }, 0);
+}
+// 想定する総作業時間。縫い始めた日の四半期の目標で計算し、途中で四半期が替わっても変えない。出せないときは null
+function expectedHoursOf(part, records, mqSettings) {
+  if (!part || part.assigneeType !== "team") return null;
+  const sales = sewSalesOf(part);
+  if (!(sales > 0)) return null;
+  const start = partStartDateOf(part.id, records);
+  if (!start) return null;
+  const target = rateTargetOf(part.assignee, start, mqSettings);
+  if (!target) return null;
+  return sales / target;
+}
+// 知らせる段階。想定時間が短い品番は 50% の1回だけ
+function alarmLevelsFor(expectedHours) {
+  return expectedHours >= ALARM_SMALL_PART_HOURS ? ALARM_LEVELS.slice() : [50];
+}
+// アラームを出せない理由（出せるなら null）。管理者向けの一覧でも使う
+function alarmReasonOf(part, records, mqSettings) {
+  if (!part) return "not-team";
+  if (part.kind === "sample" || part.assignee === "サンプルチーム") return "sample";
+  if (part.assigneeType !== "team" || !part.assignee || part.assignee === "未割当") return "not-team";
+  if (part.closedAt) return "done";
+  if (!(sewSalesOf(part) > 0)) return "no-price";
+  if (!partStartDateOf(part.id, records)) return "no-records";
+  if (!rateTargetOf(part.assignee, partStartDateOf(part.id, records), mqSettings)) return "no-target";
+  return null;
+}
+// 品番のアラームの状態（計算で出す。保存しない）
+//   expectedHours: 想定する総作業時間 / hours: 実際の作業時間 / ratio: hours÷expected（出せないときは null）
+//   levels: この品番で知らせる段階 / reached: 達した段階 / pending: 確認待ちの段階（達した中で一番上に記録が無いとき）
+//   over: 想定時間を超えている / reason: 出せない理由（出せるなら null）
+function alarmStateOf(part, records, alarmNotes, mqSettings) {
+  const hours = part ? partHoursOf(part.id, records) : 0;
+  const reason = alarmReasonOf(part, records, mqSettings);
+  const base = { expectedHours: null, hours: hours, ratio: null, levels: [], reached: [], pending: null, over: false, reason: reason };
+  if (reason) return base;
+  const expected = expectedHoursOf(part, records, mqSettings);
+  if (!(expected > 0)) return Object.assign(base, { reason: "no-target" });
+  const levels = alarmLevelsFor(expected);
+  const reached = levels.filter(function (l) { return hours + 1e-9 >= expected * l / 100; });
+  const top = reached.length ? reached[reached.length - 1] : null;
+  const noted = function (l) { return (alarmNotes || []).some(function (n) { return n && n.partId === part.id && n.level === l; }); };
+  return { expectedHours: expected, hours: hours, ratio: hours / expected, levels: levels, reached: reached,
+    pending: (top !== null && !noted(top)) ? top : null, over: hours + 1e-9 >= expected, reason: null };
+}
+// 時間の表示（小数1桁まで。整数なら小数を出さない）
+function fmtAlarmH(h) { const r = Math.round((h || 0) * 10) / 10; return (Number.isInteger(r) ? "" + r : r.toFixed(1)) + "時間"; }
+
 // 完了分析の絞り込み（チーム→客先→期間の順）。f にはui（kaTeams/kaBrand/kaMonth/kaFrom/kaTo）をそのまま渡せる。
 // 段階ごとの中間結果（teamFiltered/brandFiltered）も返す: 絞り込み後の選択肢(客先・月)づくりに使うため
 // チームは複数選択（配列）。空配列=「全体」。旧形式の f.kaTeam（文字列）が来ても動くようにしておく（MQ等の呼び出し元の互換）
@@ -1216,10 +1321,12 @@ function App() {
       if (!Array.isArray(merged.koteiRecords)) merged.koteiRecords = [];
       if (!merged.companyCalendar || typeof merged.companyCalendar !== "object") merged.companyCalendar = {};
       if (!merged.mqSettings || typeof merged.mqSettings !== "object") merged.mqSettings = {};
+      if (!Array.isArray(merged.alarmNotes)) merged.alarmNotes = []; // GAS が未対応でも空配列で動く
       // 二重送信・再送でシートに重複行があっても、画面と集計はIDで1件に正規化する
       merged.records = dedupById(merged.records);
       merged.qtyRecords = dedupById(merged.qtyRecords);
       merged.koteiRecords = dedupById(merged.koteiRecords);
+      merged.alarmNotes = dedupById(merged.alarmNotes);
       setData(merged);
     }).catch(() => {}).finally(() => setLoading(false));
   }, []);
@@ -1249,10 +1356,12 @@ function App() {
       if (!Array.isArray(merged.koteiRecords)) merged.koteiRecords = [];
       if (!merged.companyCalendar || typeof merged.companyCalendar !== "object") merged.companyCalendar = {};
       if (!merged.mqSettings || typeof merged.mqSettings !== "object") merged.mqSettings = {};
+      if (!Array.isArray(merged.alarmNotes)) merged.alarmNotes = []; // GAS が未対応でも空配列で動く
       // 二重送信・再送でシートに重複行があっても、画面と集計はIDで1件に正規化する
       merged.records = dedupById(merged.records);
       merged.qtyRecords = dedupById(merged.qtyRecords);
       merged.koteiRecords = dedupById(merged.koteiRecords);
+      merged.alarmNotes = dedupById(merged.alarmNotes);
       setData(merged);
     } catch (e) {}
   }, []);
@@ -1439,6 +1548,12 @@ function App() {
   const partSummary = useMemo(() => allSummary.filter((p) => p.kind !== "sample"), [allSummary]);
   // サンプルのみ
   const sampleSummary = useMemo(() => allSummary.filter((p) => p.kind === "sample"), [allSummary]);
+  // 途中アラームの状態（品番ID → alarmStateOf の結果）。画面ごとに計算し直さないよう1か所で持つ
+  const alarmStates = useMemo(() => {
+    const m = {};
+    data.parts.forEach((p) => { m[p.id] = alarmStateOf(p, data.records, data.alarmNotes, data.mqSettings); });
+    return m;
+  }, [data.parts, data.records, data.alarmNotes, data.mqSettings]);
 
   const activePart = allSummary.find((p) => p.id === ui.activePartId);
   const teamParts = useMemo(() => {
@@ -1771,6 +1886,175 @@ function App() {
       .finally(() => setSaving(false));
   }
 
+  // ── 途中アラーム: 進み具合の入力（リーダーの確認の記録）──
+  // 誰でも入力できる（既存アプリに権限の仕組みが無いため）。同じ品番・同じ段階は1件だけ（入れ直したら上書き）。
+  function openAlarmDlg(partId, level) {
+    const ex = (data.alarmNotes || []).find((n) => n.partId === partId && n.level === level);
+    set({ alarmDlg: {
+      partId: partId, level: level,
+      flowOk: ex ? ex.flowOk : null, stuckStep: ex ? (ex.stuckStep || "") : "",
+      progress: (ex && ex.progress !== null && ex.progress !== undefined) ? String(ex.progress) : "",
+      onTime: ex ? ex.onTime : null, needHelp: !!(ex && ex.needHelp), memo: ex ? (ex.memo || "") : "",
+      memberId: (ex && ex.memberId) || ui.memberForm.memberId || "", err: "", busy: false,
+    } });
+  }
+  // 入力の不足を文で返す（無ければ ""）
+  function alarmDlgCheck(d) {
+    if (!d.memberId) return "入力した人の名前を選んでください";
+    if (d.level === 25 && d.flowOk === null) return "「流れはできましたか」を選んでください";
+    const pr = Number(d.progress);
+    if (d.level !== 25 && !(d.progress !== "" && Number.isInteger(pr) && pr >= 0 && pr <= 10)) return "「全体の何割くらいが済みましたか」を選んでください";
+    if (d.level === 75 && d.onTime === null) return "「納期に間に合いそうですか」を選んでください";
+    return "";
+  }
+  // 保存。完成枚数の訂正と同じ経路（upsertItem）。画面のデータは保存できてから書き換える。
+  // GAS が未対応なら保存は失敗するが、入力欄にその旨を出すだけでアプリは落ちない（既存の保存失敗の表示にも乗せる）
+  function saveAlarmNote() {
+    const d = ui.alarmDlg;
+    if (!d || d.busy) return;
+    const err = alarmDlgCheck(d);
+    if (err) { set({ alarmDlg: Object.assign({}, d, { err: err }) }); return; }
+    const part = data.parts.find((p) => p.id === d.partId);
+    const member = data.members.find((m) => m.id === d.memberId);
+    if (!part || !member) return;
+    const state = alarmStateOf(part, data.records, data.alarmNotes, data.mqSettings);
+    const ex = (data.alarmNotes || []).find((n) => n.partId === d.partId && n.level === d.level);
+    const note = {
+      id: ex ? ex.id : genId(), partId: d.partId, level: d.level, date: today(),
+      flowOk: d.level === 25 ? !!d.flowOk : null,
+      stuckStep: d.level === 25 ? (d.stuckStep || "").trim() : "",
+      progress: d.level === 25 ? null : Number(d.progress),
+      onTime: d.level === 75 ? !!d.onTime : null,
+      needHelp: !!d.needHelp, memo: (d.memo || "").trim(),
+      memberId: member.id, memberName: member.name,
+      hoursAt: state.hours, expectedHours: state.expectedHours,
+    };
+    set({ alarmDlg: Object.assign({}, d, { busy: true, err: "" }) });
+    setSaving(true); setSaveError(false);
+    gasUpsertItem("alarmNotes", note)
+      .then(() => {
+        setData((prev) => Object.assign({}, prev, { alarmNotes: (prev.alarmNotes || []).filter((n) => n.id !== note.id).concat([note]) }));
+        set({ alarmDlg: null });
+      })
+      .catch((e) => {
+        console.error(e);
+        setSaveError(true);
+        set({ alarmDlg: Object.assign({}, d, { busy: false, err: "保存できませんでした。電波のよいところで、もう一度「保存する」を押してください" }) });
+      })
+      .finally(() => setSaving(false));
+  }
+  // 進み具合の入力欄（ホームと品番の詳細で共通。見た目は完成枚数の訂正に揃える）
+  function alarmDlgEl() {
+    const d = ui.alarmDlg;
+    if (!d) return null;
+    const part = data.parts.find((p) => p.id === d.partId);
+    if (!part) return null;
+    const state = alarmStates[part.id] || alarmStateOf(part, data.records, data.alarmNotes, data.mqSettings);
+    const close = () => { if (!d.busy) set({ alarmDlg: null }); };
+    const patch = (x) => set({ alarmDlg: Object.assign({}, d, { err: "" }, x) });
+    const labelSt = { fontSize: 11, color: "#888", margin: "14px 0 6px" };
+    const choice = (on, label, onClick) => React.createElement("button", {
+      type: "button", disabled: d.busy, "aria-pressed": on,
+      style: Object.assign({}, st.assignBtn, { minHeight: 44, padding: "8px 18px", fontSize: 14, flex: 1 }, on ? st.assignBtnActive : {}),
+      onClick: onClick,
+    }, label);
+    const row = (children) => React.createElement("div", { style: { display: "flex", gap: 8 } }, children);
+    const errBox = { background: "#fdf6f6", border: "1px solid #f0dbdb", borderRadius: 8, padding: "10px 12px", fontSize: 12, color: "var(--aka)", fontWeight: 600, lineHeight: 1.6, marginTop: 12 };
+    return React.createElement("div", {
+      style: { position: "fixed", inset: 0, background: "rgba(28,35,51,.4)", zIndex: 100, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 },
+      onClick: (e) => { if (e.target === e.currentTarget) close(); },
+    },
+      React.createElement("div", { style: { background: "#fff", borderRadius: 14, width: "100%", maxWidth: 420, maxHeight: "100%", overflowY: "auto", padding: 20, boxSizing: "border-box" } },
+        React.createElement("div", { style: { fontSize: 17, fontWeight: 700 } }, part.partNo + "　" + d.level + "%の確認"),
+        React.createElement("div", { style: { fontSize: 12, color: "var(--soft)", marginTop: 6, lineHeight: 1.6 } },
+          (part.partName ? part.partName + "　" : "") + "実績" + fmtAlarmH(state.hours) + (state.expectedHours ? "／想定" + fmtAlarmH(state.expectedHours) : "")),
+        d.level === 25 && React.createElement(React.Fragment, null,
+          React.createElement("div", { style: labelSt }, "流れはできましたか"),
+          row([choice(d.flowOk === true, "はい", () => patch({ flowOk: true })), choice(d.flowOk === false, "まだ", () => patch({ flowOk: false }))]),
+          React.createElement("div", { style: labelSt }, "止まっている工程（あれば）"),
+          React.createElement("input", { style: Object.assign({}, st.input, { minHeight: 46 }), type: "text", value: d.stuckStep, disabled: d.busy, onChange: (e) => patch({ stuckStep: e.target.value }) })
+        ),
+        d.level !== 25 && React.createElement(React.Fragment, null,
+          React.createElement("div", { style: labelSt }, "全体の何割くらいが済みましたか"),
+          React.createElement("select", { style: Object.assign({}, st.input, { minHeight: 46 }), value: d.progress, disabled: d.busy, onChange: (e) => patch({ progress: e.target.value }) },
+            React.createElement("option", { value: "" }, "選んでください"),
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((v) => React.createElement("option", { key: v, value: String(v) }, v === 10 ? "10割（ぜんぶ）" : v + "割"))
+          )
+        ),
+        d.level === 75 && React.createElement(React.Fragment, null,
+          React.createElement("div", { style: labelSt }, "納期に間に合いそうですか"),
+          row([choice(d.onTime === true, "はい", () => patch({ onTime: true })), choice(d.onTime === false, "きびしい", () => patch({ onTime: false }))])
+        ),
+        React.createElement("div", { style: labelSt }, "ひとこと（あれば）"),
+        React.createElement("input", { style: Object.assign({}, st.input, { minHeight: 46 }), type: "text", value: d.memo, disabled: d.busy, onChange: (e) => patch({ memo: e.target.value }) }),
+        React.createElement("label", { style: { display: "flex", alignItems: "center", gap: 10, minHeight: 44, marginTop: 14, fontSize: 14, fontWeight: 700, cursor: "pointer" } },
+          React.createElement("input", { type: "checkbox", checked: !!d.needHelp, disabled: d.busy, style: { width: 20, height: 20 }, onChange: (e) => patch({ needHelp: e.target.checked }) }),
+          "対策が必要（社長に相談する）"
+        ),
+        React.createElement("div", { style: labelSt }, "入力した人"),
+        React.createElement("select", { style: Object.assign({}, st.input, { minHeight: 46 }), value: d.memberId, disabled: d.busy, onChange: (e) => patch({ memberId: e.target.value }) },
+          React.createElement("option", { value: "" }, "選択してください"),
+          data.members.map((m) => React.createElement("option", { key: m.id, value: m.id }, m.name))
+        ),
+        d.busy && React.createElement("div", { style: { fontSize: 12, color: "var(--soft)", marginTop: 10 } }, "保存中…"),
+        d.err && React.createElement("div", { style: errBox }, d.err),
+        React.createElement("div", { style: { display: "flex", gap: 8, marginTop: 16 } },
+          React.createElement("button", { type: "button", style: Object.assign({}, st.ghostBtn, { flex: 1, minHeight: 48, fontSize: 14 }), disabled: d.busy, onClick: close }, "閉じる"),
+          React.createElement("button", { type: "button", style: Object.assign({}, st.primaryBtn, { flex: 2, marginTop: 0, minHeight: 48 }, d.busy ? { opacity: 0.5, cursor: "default" } : {}), disabled: d.busy, onClick: saveAlarmNote }, "保存する")
+        )
+      )
+    );
+  }
+  // 確認の記録1件の中身を1行の文にする（品番の詳細・管理者向けの一覧で共通）
+  function alarmNoteText(n) {
+    const parts = [];
+    if (n.level === 25) { parts.push("流れ：" + (n.flowOk ? "できた" : "まだ")); if (n.stuckStep) parts.push("止まっている工程：" + n.stuckStep); }
+    else {
+      if (n.progress !== null && n.progress !== undefined) parts.push("済み：" + n.progress + "割");
+      if (n.expectedHours > 0) parts.push("時間" + Math.round((n.hoursAt || 0) / n.expectedHours * 100) + "%");
+      if (n.level === 75 && n.onTime !== null && n.onTime !== undefined) parts.push("納期：" + (n.onTime ? "間に合いそう" : "きびしい"));
+    }
+    return parts.join("　");
+  }
+  // 品番のアラームの経過（品番の詳細に出す）。時間の割合と済んだ割合を並べて見せるだけで、良い・悪いの判定文は出さない
+  function alarmHistoryEl(p) {
+    const s = alarmStates[p.id];
+    if (!s) return null;
+    const notes = (data.alarmNotes || []).filter((n) => n.partId === p.id);
+    if (s.reason && notes.length === 0) return null; // 対象外の品番（外注・サンプル・完了・単価なし など）には出さない
+    const levels = s.levels.length ? s.levels : ALARM_LEVELS.filter((l) => notes.some((n) => n.level === l));
+    const lineSt = { display: "flex", alignItems: "center", gap: 8, minHeight: 36, fontSize: 13, lineHeight: 1.6, borderTop: "1px solid var(--line-soft)", padding: "6px 0" };
+    return React.createElement("div", { style: Object.assign({}, st.card, { marginBottom: 16 }) },
+      React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 8, gap: 8, flexWrap: "wrap" } },
+        React.createElement("span", { style: { fontSize: 13, fontWeight: 700 } }, "途中の確認"),
+        s.expectedHours > 0 && React.createElement("span", { style: { fontSize: 12, color: "var(--soft)" } }, "実績" + fmtAlarmH(s.hours) + "／想定" + fmtAlarmH(s.expectedHours) + "（" + Math.round(s.ratio * 100) + "%）")
+      ),
+      s.over && React.createElement("div", { style: { fontSize: 13, fontWeight: 700, color: "var(--iquta)", background: "var(--iquta-bg)", borderRadius: 8, padding: "8px 12px", marginBottom: 8 } }, "想定時間を超えています（実績" + fmtAlarmH(s.hours) + "／想定" + fmtAlarmH(s.expectedHours) + "）"),
+      levels.map((l) => {
+        const n = notes.find((x) => x.level === l);
+        if (n) return React.createElement("div", { key: l, style: Object.assign({}, lineSt, { alignItems: "flex-start" }) },
+          React.createElement("span", { style: { fontWeight: 700, flex: "none", minWidth: 36 } }, l + "%"),
+          React.createElement("span", { style: { flex: 1, minWidth: 0 } },
+            React.createElement("div", { style: { color: "var(--soft)" } }, "（" + fmtMD(n.date) + "　" + (n.memberName || "") + "）"),
+            React.createElement("div", null, alarmNoteText(n),
+              n.needHelp && React.createElement("span", { style: { display: "inline-block", marginLeft: 6, fontSize: 11, color: "var(--iquta)", border: "1px solid var(--line)", borderRadius: 4, padding: "1px 5px", whiteSpace: "nowrap" } }, "社長に相談")),
+            n.memo && React.createElement("div", { style: { fontSize: 12, color: "var(--soft)" } }, "「" + n.memo + "」")
+          ),
+          !p.closedAt && React.createElement("button", { type: "button", style: Object.assign({}, st.detailLink, { fontSize: 12, flex: "none", minHeight: 36 }), onClick: () => openAlarmDlg(p.id, l) }, "直す")
+        );
+        if (s.reached.indexOf(l) >= 0) return React.createElement("div", { key: l, style: lineSt },
+          React.createElement("span", { style: { fontWeight: 700, flex: "none", minWidth: 36 } }, l + "%"),
+          React.createElement("span", { style: { flex: 1 } }, "達しました" + (s.pending === l ? "（確認待ち）" : "")),
+          React.createElement("button", { type: "button", style: Object.assign({}, st.inlineBtn, { padding: "8px 12px", fontSize: 13, flex: "none" }), onClick: () => openAlarmDlg(p.id, l) }, "進み具合を入力")
+        );
+        return React.createElement("div", { key: l, style: Object.assign({}, lineSt, { color: "var(--faint)" }) },
+          React.createElement("span", { style: { fontWeight: 700, flex: "none", minWidth: 36 } }, l + "%"),
+          React.createElement("span", null, "まだ達していません")
+        );
+      })
+    );
+  }
+
   // 完成枚数の記録1行（リーダー画面の「最近の入力」と、品番詳細の「入力履歴」で共通）。
   // 行を押すと訂正ダイアログが開く。showPart=true のとき品番も出す。
   function qtyRowEl(r, showPart) {
@@ -1957,9 +2241,19 @@ function App() {
     let nd = data;
     if (newRecord) nd = Object.assign({}, nd, { records: nd.records.concat([newRecord]) });
     if (koteiRecs.length) nd = Object.assign({}, nd, { koteiRecords: (nd.koteiRecords || []).concat(koteiRecs) });
+    // 途中アラーム: この保存で品番が新しい段階に達したら、保存後のメッセージに1行足す（達していなければ前の表示は消す）
+    let alarmNotice = null;
+    if (newRecord) {
+      const part = data.parts.find((p) => p.id === f.partId);
+      const before = alarmStateOf(part, data.records, data.alarmNotes, data.mqSettings);
+      const after = alarmStateOf(part, nd.records, data.alarmNotes, data.mqSettings);
+      const topB = before.reached.length ? before.reached[before.reached.length - 1] : 0;
+      const topA = after.reached.length ? after.reached[after.reached.length - 1] : 0;
+      if (!after.reason && topA > topB) alarmNotice = { partNo: part.partNo, level: topA, hours: after.hours, expectedHours: after.expectedHours };
+    }
     setData(nd);
     setMF({ hours: "", other: "", otherOn: false });
-    set({ kEntryQty: {}, kEntryOff: {}, dupAsk: false });
+    set({ kEntryQty: {}, kEntryOff: {}, dupAsk: false, alarmNotice: alarmNotice });
     setSaving(true); setSaveError(false);
     const ps = [];
     if (newRecord) ps.push(gasAddRecord(newRecord));
@@ -2463,6 +2757,30 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     return React.createElement(Shell, null,
       React.createElement(Header, { title: "iquta生産管理" }),
       React.createElement(Body, null,
+        // 途中アラームの確認待ち（チームごと）。進み具合を入力すると行が消える
+        (() => {
+          const pend = partSummary.filter((p) => alarmStates[p.id] && alarmStates[p.id].pending !== null);
+          if (pend.length === 0) return null;
+          const teams = TEAMS.slice();
+          pend.forEach((p) => { if (teams.indexOf(p.assignee) < 0) teams.push(p.assignee); });
+          return React.createElement("div", { style: { marginBottom: 16 } }, teams.map((team) => {
+            const list = sortByDeadline(pend.filter((p) => p.assignee === team));
+            if (list.length === 0) return null;
+            return React.createElement("div", { key: team, style: { background: "var(--iquta-bg)", border: "1px solid var(--line)", borderRadius: 12, padding: "12px 14px", marginBottom: 8 } },
+              React.createElement("div", { style: { fontSize: 13, fontWeight: 700, color: "var(--iquta)", marginBottom: 4 } }, "確認待ち（" + team + "）"),
+              list.map((p) => {
+                const s = alarmStates[p.id];
+                return React.createElement("div", { key: p.id, style: { display: "flex", alignItems: "center", gap: 10, minHeight: 48, fontSize: 13, lineHeight: 1.6, padding: "4px 0" } },
+                  React.createElement("div", { style: { flex: 1, minWidth: 0 } },
+                    React.createElement("div", null, React.createElement("b", null, p.partNo), "　" + s.pending + "%に達しました"),
+                    React.createElement("div", { style: { color: "var(--soft)", fontSize: 12 } }, "実績" + fmtAlarmH(s.hours) + "／想定" + fmtAlarmH(s.expectedHours))
+                  ),
+                  React.createElement("button", { type: "button", style: Object.assign({}, st.inlineBtn, { padding: "10px 12px", fontSize: 13, flex: "none" }), onClick: () => openAlarmDlg(p.id, s.pending) }, "進み具合を入力")
+                );
+              })
+            );
+          }));
+        })(),
         React.createElement(BigBtn, { label: "集計・仕事量管理", sub: "全体・チーム別の実績と予算", onClick: () => set({ screen: "summary" }) }),
         React.createElement(Spacer, { h: 8 }),
         React.createElement(BigBtn, { label: "生産スケジュール", sub: "チーム×日付のガントチャートで納期・進捗・負荷を確認", onClick: () => set({ screen: "gantt", ganttMonth: today().slice(0, 7), ganttTeam: null, ganttLock: false, ganttDlDate: null }) }),
@@ -2508,8 +2826,12 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
         React.createElement("div", { style: { display: "flex", gap: 8 } },
           React.createElement(QuickBtn, { label: "ブランド管理", onClick: () => set({ screen: "brand_mgmt" }) }),
           React.createElement(QuickBtn, { label: "会社カレンダー", onClick: () => set({ screen: "company_calendar", ccalMonth: today().slice(0, 7) }) })
+        ),
+        React.createElement("div", { style: { display: "flex", gap: 8, marginTop: 8 } },
+          React.createElement(QuickBtn, { label: "途中アラーム（管理者向け）", onClick: () => set({ screen: "alarm_admin", alarmAdminForm: null }) })
         )
       ),
+      alarmDlgEl(),
       React.createElement(SI)
     );
   }
@@ -2789,6 +3111,8 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
             (data.qtyRecords || []).filter((r) => r.partId === p.id).slice().sort((a, b) => a.date.localeCompare(b.date)).map((r) => qtyRowEl(r, false))
           )
         ),
+        // 途中アラームの経過（対象の品番だけ。外注・サンプル・完了済みで記録も無い品番には出ない）
+        alarmHistoryEl(p),
         React.createElement("div", { style: st.grid2 },
           React.createElement(SBox, { label: "総数量", value: p.qty + "枚" }),
           isOut ? React.createElement(SBox, { label: "外注先", value: p.vendorName || "未設定" }) : React.createElement(SBox, { label: "製品単価", value: "¥" + (p.unitPrice || 0).toLocaleString() }),
@@ -2918,6 +3242,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
         React.createElement("button", { style: Object.assign({}, st.closeBtn, { background: "#fff0f0", color: "#c00", marginTop: 8 }), onClick: () => { if (window.confirm("この品番を削除しますか？")) { deletePart(p.id); set({ screen: "master" }); } } }, "削除する")
       ),
       qtyFixDlgEl(),
+      alarmDlgEl(),
       React.createElement(SI)
     );
   }
@@ -3241,7 +3566,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
 
     return React.createElement(Shell, null,
       // ヘッダーの「記録」は最下部の記録するボタンと同じsaveEntryを呼ぶ（入口2つ・処理1つ）
-      React.createElement(Header, { title: ui.selectedTeam + "　作業記録", back: () => set({ screen: "home" }), actions: [{ label: "記録", onClick: saveEntry, primary: true, disabled: !ready }] }),
+      React.createElement(Header, { title: ui.selectedTeam + "　作業記録", back: () => set({ screen: "home", alarmNotice: null }), actions: [{ label: "記録", onClick: saveEntry, primary: true, disabled: !ready }] }),
       React.createElement(Body, null,
         data.members.length === 0
           ? React.createElement("div", { style: Object.assign({}, st.card, { textAlign: "center", color: "#aaa", padding: 24 }) }, "メンバーが登録されていません。", React.createElement("br"), "ホーム→メンバー管理から登録してください。")
@@ -3346,7 +3671,10 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
               React.createElement("span", { style: { fontSize: 25, fontWeight: 800, color: "var(--iquta)", letterSpacing: "-.01em", fontVariantNumeric: "tabular-nums" } }, React.createElement(CountUpYen, { value: dayValue }))
             ),
             React.createElement("div", { style: { fontSize: 13, color: "var(--soft)", marginTop: 8, letterSpacing: ".02em" } }, myKotei.reduce(function (a, r) { return a + (r.qty || 0); }, 0) + "枚 ・ " + dayHours.toFixed(1) + "時間" + (dayOther > 0 ? "（うち工程外 " + dayOther.toFixed(1) + "h）" : "")),
-            cheer && React.createElement("div", { style: { display: "inline-block", marginTop: 14, fontSize: 13, fontWeight: 700, color: "var(--iquta)", background: "var(--iquta-bg)", borderRadius: 20, padding: "7px 16px", letterSpacing: ".03em" } }, cheer)
+            cheer && React.createElement("div", { style: { display: "inline-block", marginTop: 14, fontSize: 13, fontWeight: 700, color: "var(--iquta)", background: "var(--iquta-bg)", borderRadius: 20, padding: "7px 16px", letterSpacing: ".03em" } }, cheer),
+            // 途中アラーム: 保存した記録で新しい段階に達したときの1行（一言の下に出し、一言は邪魔しない）
+            ui.alarmNotice && React.createElement("div", { role: "status", style: { marginTop: 12, fontSize: 13, lineHeight: 1.7, color: "var(--ink)", background: "#fff", border: "1px solid var(--line)", borderRadius: 10, padding: "10px 14px", textAlign: "left" } },
+              ui.alarmNotice.partNo + " は、想定時間の" + ui.alarmNotice.level + "%に達しました（実績" + fmtAlarmH(ui.alarmNotice.hours) + "／想定" + fmtAlarmH(ui.alarmNotice.expectedHours) + "）。リーダーが進み具合を確認します。")
           ),
           // ── 襞グラフ（直近1週間・1時間あたり/金額/枚数トグル）──
           (function () {
@@ -6700,6 +7028,124 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
   }
 
   // ── 会社カレンダー設定: 月表示、日をタップで稼働⇔休業をトグル。保存は既存 save アクション ──
+  // ── 途中アラーム（管理者向け）: 社長に相談の一覧・目標の時間あたり売上の表・アラームを出せない品番 ──
+  // 閲覧コードでは隠さない（目標の数字は経営指針書で社員に配っているもの。個人の数字は出さない）
+  if (ui.screen === "alarm_admin") {
+    const mqSettings = data.mqSettings || {};
+    const saved = mqSettings.rateTargets || {};
+    const thisYear = today().slice(0, 4);
+    const years = Object.keys(RATE_TARGETS_DEFAULT).concat(Object.keys(saved), [thisYear, String(Number(thisYear) + 1)])
+      .filter((y, i, a) => /^\d{4}$/.test(y) && a.indexOf(y) === i).sort();
+    // 表に出すチーム: TEAMS と、その年の表（既定値・保存値）にあるチーム
+    const teamsOfYear = (y) => {
+      const set = {};
+      TEAMS.forEach((t) => { set[t] = true; });
+      Object.keys((RATE_TARGETS_DEFAULT[y] || {})).forEach((t) => { set[t] = true; });
+      Object.keys((saved[y] || {})).forEach((t) => { set[t] = true; });
+      return Object.keys(set);
+    };
+    // 編集中の値。年を選び直すと、その年の今の値（保存値 > 既定値）を入れ直す
+    const formFor = (y) => {
+      const rows = {};
+      teamsOfYear(y).forEach((t) => {
+        const row = (saved[y] && Array.isArray(saved[y][t])) ? saved[y][t] : ((RATE_TARGETS_DEFAULT[y] || {})[t] || [null, null, null, null]);
+        rows[t] = [0, 1, 2, 3].map((q) => (row[q] > 0 ? String(row[q]) : ""));
+      });
+      return { year: y, rows: rows, saved: false };
+    };
+    const form = ui.alarmAdminForm || formFor(years.indexOf(thisYear) >= 0 ? thisYear : years[0]);
+    const setForm = (patch) => set({ alarmAdminForm: Object.assign({}, form, { saved: false }, patch) });
+    const saveTargets = () => {
+      const yearRows = {};
+      Object.keys(form.rows).forEach((t) => {
+        yearRows[t] = form.rows[t].map((v) => { const n = parseFloat(v); return (Number.isFinite(n) && n > 0) ? n : null; });
+      });
+      const next = Object.assign({}, saved, { [form.year]: yearRows });
+      const nms = Object.assign({}, mqSettings, { rateTargets: next });
+      const nd = Object.assign({}, data, { mqSettings: nms });
+      applyLocal({ mqSettings: nms }, () => gasSave(nd));
+      set({ alarmAdminForm: Object.assign({}, form, { saved: true }) });
+    };
+    const Q_LABELS = ["1〜3月", "4〜6月", "7〜9月", "10〜12月"];
+    const REASON_LABELS = { "no-price": "単価または枚数が未入力", "no-target": "目標が未設定" };
+    const partLabel = (p) => p.partNo + (p.partName ? "（" + p.partName + "）" : "");
+    // 社長に相談の記録（新しい順。同じ日は段階の高い順）
+    const helpNotes = (data.alarmNotes || []).filter((n) => n && n.needHelp).slice()
+      .sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.level - a.level));
+    // アラームを出せない社内の品番（進行中・社内チーム・サンプル以外）。理由は「単価または枚数が未入力」「目標が未設定」だけを出す
+    const cannot = partSummary.filter((p) => !p.closedAt && p.assigneeType === "team" && p.assignee && p.assignee !== "未割当" && p.assignee !== "サンプルチーム")
+      .filter((p) => alarmStates[p.id] && REASON_LABELS[alarmStates[p.id].reason]);
+    const openPart = (partId) => set({ activePartId: partId, screen: "part_detail", prevScreen: "alarm_admin" });
+    const cellSt = { padding: "6px 4px", fontSize: 13, textAlign: "left", verticalAlign: "middle" };
+    return React.createElement(Shell, null,
+      React.createElement(Header, { title: "途中アラーム（管理者向け）", back: () => set({ screen: "home", alarmAdminForm: null }) }),
+      React.createElement(Body, null,
+        React.createElement("div", { style: { fontSize: 12, color: "var(--soft)", lineHeight: 1.7, marginBottom: 14 } }, "品番の実際の作業時間が、想定する総作業時間（縫製売上 ÷ チームの目標の時間あたり売上）の 25%・50%・75% に達すると、ホーム画面に「確認待ち」が出ます。想定時間が" + ALARM_SMALL_PART_HOURS + "時間未満の品番は 50% の1回だけです。目標は、その品番を縫い始めた日の四半期のものを使います。"),
+        // ① 社長に相談
+        React.createElement("div", { style: st.card },
+          React.createElement("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 8 } }, "「社長に相談」に印がついた記録"),
+          helpNotes.length === 0
+            ? React.createElement("div", { style: { color: "#bbb", fontSize: 13, padding: "8px 0" } }, "いまはありません")
+            : helpNotes.map((n) => {
+                const part = data.parts.find((p) => p.id === n.partId);
+                return React.createElement("button", { key: n.id, type: "button", style: { display: "block", width: "100%", minHeight: 44, background: "none", border: "none", borderBottom: "1px solid var(--line-soft)", padding: "8px 0", fontSize: 13, color: "var(--ink)", textAlign: "left", cursor: part ? "pointer" : "default", lineHeight: 1.6, fontFamily: "inherit" }, onClick: () => { if (part) openPart(part.id); } },
+                  React.createElement("div", { style: { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "baseline" } },
+                    React.createElement("span", { style: { color: "var(--soft)", flex: "none" } }, fmtMD(n.date)),
+                    React.createElement("span", { style: { fontWeight: 700 } }, part ? partLabel(part) : "削除済みの品番"),
+                    part && part.assignee && React.createElement("span", { style: { color: "var(--soft)" } }, part.assignee),
+                    React.createElement("span", { style: { fontWeight: 700 } }, n.level + "%")
+                  ),
+                  React.createElement("div", { style: { color: "var(--soft)", fontSize: 12 } }, alarmNoteText(n) + (n.memo ? "　「" + n.memo + "」" : "") + "　— " + (n.memberName || ""))
+                );
+              })
+        ),
+        // ② 目標の時間あたり売上の表
+        React.createElement("div", { style: st.card },
+          React.createElement("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 4 } }, "チームの目標の時間あたり売上（円）"),
+          React.createElement("div", { style: { fontSize: 11, color: "var(--soft)", lineHeight: 1.6, marginBottom: 10 } }, "四半期ごとの目標です。空欄は「目標なし」で、そのチーム・時期の品番にはアラームを出しません。保存すると既定値より優先されます。"),
+          React.createElement(FormRow, { label: "年" },
+            React.createElement("select", { style: Object.assign({}, st.input, { minHeight: 44 }), value: form.year, onChange: (e) => set({ alarmAdminForm: formFor(e.target.value) }) },
+              years.map((y) => React.createElement("option", { key: y, value: y }, y + "年"))
+            )
+          ),
+          React.createElement("div", { style: { overflowX: "auto" } },
+            React.createElement("table", { style: { width: "100%", borderCollapse: "collapse", tableLayout: "fixed" } },
+              React.createElement("colgroup", null, React.createElement("col", { style: { width: "28%" } }), [0, 1, 2, 3].map((q) => React.createElement("col", { key: q, style: { width: "18%" } }))),
+              React.createElement("thead", null, React.createElement("tr", null,
+                React.createElement("th", { style: Object.assign({}, cellSt, { color: "var(--soft)", fontWeight: 600, fontSize: 11 }) }, "チーム"),
+                Q_LABELS.map((q) => React.createElement("th", { key: q, style: Object.assign({}, cellSt, { color: "var(--soft)", fontWeight: 600, fontSize: 11 }) }, q))
+              )),
+              React.createElement("tbody", null, Object.keys(form.rows).map((t) => React.createElement("tr", { key: t },
+                React.createElement("td", { style: Object.assign({}, cellSt, { fontWeight: 700, fontSize: 12, wordBreak: "keep-all", overflowWrap: "anywhere" }) }, t),
+                [0, 1, 2, 3].map((q) => React.createElement("td", { key: q, style: Object.assign({}, cellSt, { padding: "6px 2px" }) },
+                  React.createElement("input", { style: Object.assign({}, st.input, { minHeight: 44, padding: "8px 4px", fontSize: 14, textAlign: "center" }), type: "number", inputMode: "numeric", min: "0", placeholder: "なし", "aria-label": t + " " + Q_LABELS[q], value: form.rows[t][q],
+                    onChange: (e) => { const rows = Object.assign({}, form.rows); rows[t] = rows[t].slice(); rows[t][q] = e.target.value; setForm({ rows: rows }); } })
+                ))
+              )))
+            )
+          ),
+          React.createElement("button", { style: Object.assign({}, st.primaryBtn, { minHeight: 48, marginTop: 12 }), onClick: saveTargets }, form.year + "年の目標を保存する"),
+          form.saved && React.createElement("div", { role: "status", style: { fontSize: 13, fontWeight: 600, marginTop: 8 } }, "保存しました"),
+          React.createElement("div", { style: { fontSize: 11, color: "var(--soft)", marginTop: 10, lineHeight: 1.6 } }, "縫い始めた品番の想定時間は、その時点の目標で計算し直されます（アラームの段階も計算し直されます）。")
+        ),
+        // ③ アラームを出せない品番
+        React.createElement("div", { style: st.card },
+          React.createElement("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 4 } }, "アラームを出せない社内の品番"),
+          React.createElement("div", { style: { fontSize: 11, color: "var(--soft)", lineHeight: 1.6, marginBottom: 8 } }, "進行中の社内の品番のうち、単価・枚数が入っていないか、担当チームのその時期の目標が無いものです。"),
+          cannot.length === 0
+            ? React.createElement("div", { style: { color: "#bbb", fontSize: 13, padding: "8px 0" } }, "いまはありません")
+            : cannot.map((p) => React.createElement("button", { key: p.id, type: "button", style: { display: "flex", alignItems: "center", gap: 8, width: "100%", minHeight: 44, background: "none", border: "none", borderBottom: "1px solid var(--line-soft)", padding: "6px 0", fontSize: 13, color: "var(--ink)", textAlign: "left", cursor: "pointer", fontFamily: "inherit" }, onClick: () => openPart(p.id) },
+                React.createElement("span", { style: { fontWeight: 700, flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, partLabel(p)),
+                React.createElement("span", { style: { color: "var(--soft)", flex: "none" } }, p.assignee),
+                React.createElement("span", { style: { flex: "none", fontSize: 12, color: "var(--iquta)", border: "1px solid var(--line)", borderRadius: 4, padding: "1px 6px" } }, REASON_LABELS[alarmStates[p.id].reason]),
+                React.createElement("span", { style: { flex: "0 0 auto", color: "#bbb", fontSize: 18 } }, "›")
+              ))
+        )
+      ),
+      React.createElement(SI)
+    );
+  }
+
   if (ui.screen === "company_calendar") {
     const cal = effectiveCalendar(data);
     const cMonth = ui.ccalMonth || today().slice(0, 7);
