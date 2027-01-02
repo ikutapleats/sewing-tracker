@@ -2,11 +2,13 @@ const { useState, useMemo, useEffect, useCallback, useRef } = React;
 
 const GAS_URL = "https://script.google.com/macros/s/AKfycbxN7_GWK5xxPJm79eq2uvA1AIVRI6x_g0fD1HHng_Eyo51JEw5JVC3021iYYz_Y3yjxcw/exec";
 
-const TEAMS = ["Aチーム", "Bチーム", "Cチーム", "サンプルチーム"];
+// Dチームは 2027年4月にできる。「サンプルチーム」は社内では「Sチーム」と呼ぶが、保存済みデータと合わなくなるため名前は変えない
+const TEAMS = ["Aチーム", "Bチーム", "Cチーム", "Dチーム", "サンプルチーム"];
 const TEAM_COLORS = {
   "Aチーム": "#3b6fd4",
   "Bチーム": "#2a7a2a",
   "Cチーム": "#c25000",
+  "Dチーム": "#0f7b8a",
   "サンプルチーム": "#7a2a7a",
 };
 const STATUSES = ["未着手", "裁断済み", "仕掛り中", "完了"];
@@ -2320,7 +2322,7 @@ function App() {
   const setSF = (patch) => setUi((p) => Object.assign({}, p, { saidanForm: Object.assign({}, p.saidanForm, patch) }));
 
   const SAIDAN_METHODS = ["CAM", "手裁断"];
-  const SAIDAN_NEXT = ["Aチーム", "Bチーム", "Cチーム", "サンプルチーム", "外注"];
+  const SAIDAN_NEXT = ["Aチーム", "Bチーム", "Cチーム", "Dチーム", "サンプルチーム", "外注"];
   const SAIDAN_FABRIC_PRESETS = ["表地", "表地B", "裏地", "芯地A", "芯地B", "スレキ"];
   const emptySaidanFabric = (name) => ({ id: genId(), name: name || "", yousaku: "", cut: {} });
 
