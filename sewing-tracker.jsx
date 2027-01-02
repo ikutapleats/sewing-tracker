@@ -45,7 +45,7 @@ function sortMonthKeys(keys, noDateKey) {
 }
 
 const EMPTY_DATA = {
-  parts: [], records: [], qtyRecords: [], members: [], vendors: [], brands: [], monthlyTargets: {}, saidanReports: [], koteiSheets: [], koteiRecords: [], companyCalendar: {},
+  parts: [], records: [], qtyRecords: [], members: [], vendors: [], brands: [], monthlyTargets: {}, saidanReports: [], quoteDocs: [], koteiSheets: [], koteiRecords: [], companyCalendar: {},
   // MQ分析用の設定（閲覧コード・チーム別平均時給・段階2用の月次経費の入れ物）。未保存でも安全に動くよう空オブジェクトを既定にする
   mqSettings: {},
 };
@@ -76,6 +76,15 @@ function addDaysStr(dateStr, n) {
   const d = new Date(dateStr + "T00:00:00");
   d.setDate(d.getDate() + n);
   return ymdLocal(d);
+}
+// n か月後の日付。同じ日が無い月は月末にする（1/31 の1か月後は 2/28、うるう年は 2/29）。
+// 日付が空・不正なら ""
+function addMonthsStr(dateStr, n) {
+  const d = new Date(dateStr + "T00:00:00");
+  if (isNaN(d.getTime())) return "";
+  const y = d.getFullYear(), m = d.getMonth() + n;
+  const lastDay = new Date(y, m + 1, 0).getDate(); // 移った先の月の末日
+  return ymdLocal(new Date(y, m, Math.min(d.getDate(), lastDay)));
 }
 // 開始日から「稼働日数」ぶん進めた完了予定日（開始日が稼働日なら1日目と数える）。
 // 完了予定日は保存しない: 真実は開始日+稼働日数+会社カレンダーだけ（カレンダー修正で全バーが自動追随）。
@@ -258,6 +267,10 @@ const INIT_UI = {
   teamMonthTeam: null,
   teamMonthMonth: null,
   estPeople: 1,
+  quoteDocForm: null, // 見積書の新規作成の入力値（null なら未作成）
+  quoteDocId: null,   // 表示中の発行済み見積書の id
+  quoteDocVoidArm: false, // 取り消しボタンの1回目を押した状態
+  quoteDocVoidErr: null,  // 取り消しに失敗したときの文
   salesMonth: null,
   salesTeam: "all",
   salesSelectedDate: null,
@@ -380,6 +393,16 @@ const QUOTE_DEFAULTS = {
   markupPct: 20, // 全体の割増（%）。縫製＋裁断＋仕上げの合計に、枚数に関係なく必ず掛ける（20 なら ×1.2）
   lotStepPct: 25, // 段ごとの割増（%）。100枚以上を基準に、段が1つ下がるごとにこの率を重ねて掛ける（25 なら ×1.25）
 };
+// ── 見積書（客先に渡す紙面）の固定値。変えるときはここを直す ──
+const QUOTE_DOC_ISSUER = { name: "株式会社生田プリーツ", address: "埼玉県吉川市中野137", tel: "048-982-7861", mail: "ikuta@iquta.com" };
+const QUOTE_DOC_NOTES = [
+  "・金額は1着あたりの縫製加工賃（裁断・仕上げを含む）で、消費税は含みません。",
+  "・プリーツ加工賃、生地、付属、送料は含みません。",
+  "・枚数は1品番・1回のご発注あたりの数量です。",
+  "・仕様や素材に変更があった場合は、あらためてお見積りします。",
+].join("\n");
+const QUOTE_DOC_VALID_MONTHS = 1; // 有効期限の既定（発行日の1か月後）
+const QUOTE_DOC_TIERS = ["sample", "s3", "s2", "s1", "s0"]; // 段の名前。lotTableRows() の行と同じ順（10枚以下, 11〜30, 31〜60, 61〜99, 100以上）
 const LOT_STEP_MINS = [100, 61, 31, 11]; // 段の区切り（その段の最小枚数）。大きい順。①100枚以上 ②61〜99 ③31〜60 ④11〜30（設定画面には出さない）
 const LOT_SAMPLE_MAX = 10; // この枚数以下はサンプル代をそのまま使う（設定画面には出さない）
 const LOT_STEP_MAX = 100;  // 段ごとの割増の上限（%）
@@ -636,6 +659,132 @@ async function gasPostRaw(body) {
 }
 // 同一IDのレコードを1件に（再送や過去の二重送信でシートに重複行があっても集計を壊さない）
 function dedupById(arr) { const seen = {}; return (arr || []).filter(function (r) { if (!r || !r.id) return true; if (seen[r.id]) return false; seen[r.id] = true; return true; }); }
+
+// ── 見積書（サンプルの量産見積もりから作る単価表）────────────────
+// ここの関数は画面の状態に依存しない（tests/quoteDoc.test.js が抽出して実行する）
+
+// HTML に埋め込む文字のエスケープ（印刷用の帳票で共用）
+function escHtml(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+// HTML の文字列を隠し iframe に書き込む（印刷は HTML 側の onload が window.print() を呼ぶ）。帳票で共用
+function printHtmlInFrame(frameId, html) {
+  let frame = document.getElementById(frameId);
+  if (frame && frame.parentNode) frame.parentNode.removeChild(frame);
+  frame = document.createElement("iframe");
+  frame.id = frameId;
+  frame.setAttribute("style", "position:fixed;left:-9999px;top:0;width:1px;height:1px;border:0;");
+  document.body.appendChild(frame);
+  const d = frame.contentWindow.document;
+  d.open(); d.write(html); d.close();
+}
+// 段の名前（key）と lotTableRows() の行の対応はここだけに置く。紙面の見出し・段のチェック・単価の写しで使う
+function quoteDocTierRows() {
+  return lotTableRows().map((r, i) => Object.assign(r, { key: QUOTE_DOC_TIERS[i] }));
+}
+// 見積書に使う係数（QUOTE_DEFAULTS と同じ7つ）がそろっているか。欠けていると NaN → 0円 で印刷されてしまう
+function quoteDocSettingsOk(settings) {
+  return !!settings && Object.keys(QUOTE_DEFAULTS).every((k) => typeof settings[k] === "number" && Number.isFinite(settings[k]));
+}
+// 客先（brandId。null は客先未設定）のサンプルを新しい順に並べ、見積書に載せられるかと理由を付ける
+function quoteDocCandidates(parts, brandId) {
+  return (parts || [])
+    .filter((p) => p.kind === "sample" && (brandId === null ? !p.brandId : p.brandId === brandId))
+    .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""))
+    .map((part) => {
+      const reason = !part.massQuote ? "見積もりがありません"
+        : isLegacyLotQuote(part.massQuote) ? "以前の方式の見積もりです。枚数を入れ直して計算し直してください"
+        : !quoteDocSettingsOk(part.massQuote.settings) ? "見積もりの係数が欠けています。計算し直してください"
+        : "";
+      return { part: part, ok: !reason, reason: reason };
+    });
+}
+// 見積書の1行。単価は見積もりを保存したときの入力と係数で出す（今の全体設定は使わない）。
+// サンプル代は massQuote.samplePrice ではなく part.unitPrice（前者は10枚以下の見積もりにしか入らない）
+function quoteDocRowOf(part) {
+  const mq = part.massQuote;
+  const table = lotPriceTable(quoteInputOf(mq, part.unitPrice), mq.settings);
+  const prices = {};
+  quoteDocTierRows().forEach((t, i) => { prices[t.key] = table[i] ? table[i].unitPrice : null; });
+  return { partId: part.id, partNo: massPartNoOf(part), partName: part.partName || "", note: (mq.secondaryNote || "").trim(), prices: prices };
+}
+// 次の見積書番号（年ごとの連番。例 "2027-001"）。取り消した番号も数える（番号は再利用しない）
+function nextQuoteDocNo(quoteDocs, dateStr) {
+  const year = String(dateStr).slice(0, 4);
+  const re = new RegExp("^" + year + "-(\\d+)$");
+  let max = 0;
+  (quoteDocs || []).forEach((q) => {
+    const m = re.exec((q && q.no) || "");
+    if (m) max = Math.max(max, Number(m[1]));
+  });
+  return year + "-" + String(max + 1).padStart(3, "0");
+}
+// 発行済みの一覧の並び順（年の新しい順 → 連番の大きい順）
+function compareQuoteDocNo(a, b) {
+  const key = (q) => String((q && q.no) || "").split("-").map((v) => Number(v) || 0); // 不正な番号は 0 扱い
+  const x = key(a), y = key(b);
+  return (y[0] - x[0]) || (y[1] - x[1]) || 0;
+}
+// 保存の応答が受け取れなかったとき、サーバー上の見積書が今回送った内容と同じかを確かめる
+function quoteDocSameContent(a, b) {
+  return ["no", "toName", "honorific", "tantousha", "date", "validUntil", "notes", "tiers", "rows"]
+    .every((k) => JSON.stringify(a[k]) === JSON.stringify(b[k]));
+}
+// 見積書の日付表示 "2027-01-05" → "2027年1月5日"
+function quoteDocDateText(ds) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ds || "");
+  return m ? m[1] + "年" + (+m[2]) + "月" + (+m[3]) + "日" : (ds || "");
+}
+// 見積書1件から紙面の HTML を作る（A4縦）。opts.print が true なら開いたときに印刷する。
+// 印刷用の CSS はこの HTML の中だけに書く（アプリ本体の @media print とは無関係）
+function quoteDocHtml(doc, opts) {
+  const print = !!(opts && opts.print);
+  const esc = escHtml;
+  const issuer = doc.issuer || {};
+  const tiers = quoteDocTierRows().filter((t) => (doc.tiers || []).indexOf(t.key) >= 0);
+  const tierW = tiers.length ? 65 / tiers.length : 0; // 品番13%・品名22%の残りを段で等分
+  const price = (v) => typeof v === "number"
+    ? '<td class="r">' + v.toLocaleString() + "円</td>"
+    : '<td class="r na">別途お見積り</td>'; // 折り返すと2行になるので nowrap（.na）
+  const head = '<tr><th scope="col" style="width:13%;text-align:left">品番</th><th scope="col" style="width:22%;text-align:left">品名</th>' +
+    tiers.map((t) => '<th scope="col" class="r" style="width:' + tierW + '%">' + esc(t.label) + "</th>").join("") + "</tr>";
+  const body = (doc.rows || []).map((r) =>
+    '<tr><th scope="row" style="text-align:left">' + esc(r.partNo) + "</th><td>" + esc(r.partName) +
+    (r.note ? '<div class="note">' + esc(r.note) + "</div>" : "") + "</td>" +
+    tiers.map((t) => price((r.prices || {})[t.key])).join("") + "</tr>"
+  ).join("");
+  const css = "@page { size: A4; margin: 15mm; }" +
+    "body { margin: 0; " + (print ? "" : "padding: 15mm; box-sizing: border-box; ") + "background: #ffffff; color: #1b2333; font-family: 'BIZ UDPGothic','BIZ UDGothic','Hiragino Kaku Gothic ProN','Noto Sans JP',sans-serif; }" +
+    ".q { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; font-size: 13px; overflow-wrap: anywhere; }" +
+    ".q th, .q td { padding: 9px 8px; border-bottom: 1px solid #c9ced8; text-align: left; }" +
+    ".q .r { text-align: right; }" +
+    ".q thead th { border-top: 2px solid #1b2333; border-bottom: 1px solid #1b2333; font-size: 12px; }" +
+    ".q tbody tr:last-child th, .q tbody tr:last-child td { border-bottom: 2px solid #1b2333; }" +
+    ".q .na { font-size: 10.5px; white-space: nowrap; padding-left: 4px; padding-right: 6px; }" + // 「別途お見積り」を1行に収める
+    ".note { font-size: 11px; color: #4a5468; }" +
+    "thead { display: table-header-group; }" +
+    "tr { break-inside: avoid; page-break-inside: avoid; }";
+  return '<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>御見積書 ' + esc(doc.no) + "</title><style>" + css + "</style></head><body>" +
+    (doc.voided ? '<div style="text-align:right;margin-bottom:8px"><span style="display:inline-block;border:3px solid #1b2333;padding:4px 18px;font-size:20px;font-weight:700;letter-spacing:0.3em">取消</span></div>' : "") +
+    '<div style="display:flex;justify-content:space-between;align-items:flex-end">' +
+    '<h1 style="margin:0;font-size:28px;font-weight:700;letter-spacing:0.3em">御見積書</h1>' +
+    '<div style="font-size:12px;line-height:1.8;text-align:right">' +
+    "<div>No. " + esc(doc.no || "発行時に付きます") + "</div>" +
+    "<div>発行日　" + esc(quoteDocDateText(doc.date)) + "</div>" +
+    "<div>有効期限　" + esc(quoteDocDateText(doc.validUntil)) + "</div></div></div>" +
+    '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:32px;margin-top:22px">' +
+    '<div style="flex-grow:1;min-width:0;overflow-wrap:anywhere">' +
+    '<div style="font-size:19px;font-weight:700;border-bottom:1px solid #1b2333;padding-bottom:6px">' + esc(doc.toName) + "　" + esc(doc.honorific) + "</div>" +
+    '<div style="font-size:13px;margin-top:12px;line-height:1.7">下記のとおりお見積り申し上げます。</div></div>' +
+    '<div style="font-size:12px;line-height:1.75;width:250px;flex:none">' +
+    '<div style="font-size:15px;font-weight:700">' + esc(issuer.name) + "</div>" +
+    "<div>" + esc(issuer.address) + "</div><div>TEL " + esc(issuer.tel) + "</div><div>" + esc(issuer.mail) + "</div>" +
+    (doc.tantousha ? "<div>担当　" + esc(doc.tantousha) + "</div>" : "") + "</div></div>" +
+    '<div style="margin-top:22px"><div style="font-size:13px;font-weight:700;margin-bottom:8px">縫製加工賃（1着あたり・税別）</div>' +
+    '<table class="q"><thead>' + head + "</thead><tbody>" + body + "</tbody></table></div>" +
+    '<div style="font-size:12px;line-height:1.9;margin-top:22px;break-inside:avoid;overflow-wrap:anywhere"><div style="font-weight:700;margin-bottom:4px">備考</div>' +
+    String(doc.notes || "").split("\n").map((line) => "<div>" + esc(line) + "</div>").join("") + "</div>" +
+    (print ? "<script>window.onload=function(){setTimeout(function(){window.focus();window.print();},250)}<\/script>" : "") +
+    "</body></html>";
+}
 
 // ── 保存成功の最終判定 ──
 // 書き込みの成否はGAS側で決まるが、応答は302リダイレクト経由で失われることがある
@@ -1185,11 +1334,14 @@ function CountUpYen(p) {
 function App() {
   const [data, setData] = useState(EMPTY_DATA);
   const [ui, setUi] = useState(INIT_UI);
+  const uiRef = useRef(ui); uiRef.current = ui; // 非同期処理のあとで「今も同じ画面か」を確かめるための最新の ui
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   // 完成枚数のまとめ送信中か（saving はほかの保存が終わると false になるので、二度押し防止は専用に持つ）
   const [qtySending, setQtySending] = useState(false);
   const qtySendingRef = useRef(false); // 再描画より先に次の押下が来ても二重に送らないための印
+  const [quoteSending, setQuoteSending] = useState(false); // 見積書の発行・取り消しの送信中（saving は他の保存と共用で先に false に戻ることがあるため専用に持つ）
+  const quoteSendingRef = useRef(false); // 見積書の発行・取り消しの二度押し防止
   const [saveError, setSaveError] = useState(false);
   const saveQueue = useRef(null);
   const savingRef = useRef(false);
@@ -1212,6 +1364,7 @@ function App() {
       if (!Array.isArray(merged.records)) merged.records = [];
       if (!Array.isArray(merged.qtyRecords)) merged.qtyRecords = [];
       if (!Array.isArray(merged.saidanReports)) merged.saidanReports = [];
+      if (!Array.isArray(merged.quoteDocs)) merged.quoteDocs = [];
       if (!Array.isArray(merged.koteiSheets)) merged.koteiSheets = [];
       if (!Array.isArray(merged.koteiRecords)) merged.koteiRecords = [];
       if (!merged.companyCalendar || typeof merged.companyCalendar !== "object") merged.companyCalendar = {};
@@ -1245,6 +1398,7 @@ function App() {
       if (!Array.isArray(merged.records)) merged.records = [];
       if (!Array.isArray(merged.qtyRecords)) merged.qtyRecords = [];
       if (!Array.isArray(merged.saidanReports)) merged.saidanReports = [];
+      if (!Array.isArray(merged.quoteDocs)) merged.quoteDocs = [];
       if (!Array.isArray(merged.koteiSheets)) merged.koteiSheets = [];
       if (!Array.isArray(merged.koteiRecords)) merged.koteiRecords = [];
       if (!merged.companyCalendar || typeof merged.companyCalendar !== "object") merged.companyCalendar = {};
@@ -1295,7 +1449,7 @@ function App() {
   useEffect(() => { if (loadPending().length > 0) retryPending(); }, []); // eslint-disable-line
 
   // まとめ送信中も「保存中」とみなす（別の保存が先に終わっても、再読込で未送信の行が消えたり、再試行が重なったりしないように）
-  useEffect(() => { savingRef.current = saving || qtySending; }, [saving, qtySending]);
+  useEffect(() => { savingRef.current = saving || qtySending || quoteSending; }, [saving, qtySending, quoteSending]);
 
   useEffect(() => {
     let last = 0;
@@ -2183,7 +2337,7 @@ function App() {
     const part = data.parts.find((x) => x.id === f.partId) || {};
     const brandName = ((data.brands || []).find((b) => b.id === part.brandId) || {}).name || "";
     const num = (v) => { const x = parseInt(v, 10); return isNaN(x) ? 0 : x; };
-    const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const esc = escHtml;
     const plan = normPlan(part.plan);
     const sizes = plan.sizes;
     const fabrics = Array.isArray(f.fabrics) ? f.fabrics : [];
@@ -2257,14 +2411,154 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
 <div class="footer"><span>株式会社生田プリーツ</span><span>出力: ${today()}</span></div>
 <script>window.onload=function(){setTimeout(function(){window.focus();window.print();},250)}<\/script>
 </body></html>`;
-    let frame = document.getElementById("saidan-print-frame");
-    if (frame && frame.parentNode) frame.parentNode.removeChild(frame);
-    frame = document.createElement("iframe");
-    frame.id = "saidan-print-frame";
-    frame.setAttribute("style", "position:fixed;left:-9999px;top:0;width:1px;height:1px;border:0;");
-    document.body.appendChild(frame);
-    const d = frame.contentWindow.document;
-    d.open(); d.write(html); d.close();
+    printHtmlInFrame("saidan-print-frame", html);
+  }
+
+  // ── 見積書 ──
+  const QUOTE_DOC_FRAME = "quote-doc-print-frame";
+  // 新規作成の入力を書き換える（画面を離れてフォームが無ければ何もしない）。
+  // docId を渡したときは、その見積書のフォームが開いているときだけ書き換える（発行中に別のフォームを開いていても混ざらない）
+  const setQD = (patch, docId) => setUi((p) => p.quoteDocForm && (docId == null || p.quoteDocForm.docId === docId)
+    ? Object.assign({}, p, { quoteDocForm: Object.assign({}, p.quoteDocForm, patch) }) : p);
+
+  function openQuoteDocs() { set({ screen: "quote_docs", quoteDocForm: null, quoteDocVoidArm: false, quoteDocVoidErr: null }); }
+  function openQuoteDocNew() {
+    const tiers = {};
+    QUOTE_DOC_TIERS.forEach((k) => { tiers[k] = true; });
+    set({
+      screen: "quote_doc_new",
+      quoteDocForm: {
+        docId: genId(), // 発行をやり直しても同じ id を使い、二重登録を防ぐ
+        brandId: null, brandPicked: false, toName: "", honorific: "御中",
+        tantousha: "", tantoushaTouched: false,
+        date: today(), validUntil: addMonthsStr(today(), QUOTE_DOC_VALID_MONTHS), validTouched: false,
+        picked: {}, tiers: tiers, notes: QUOTE_DOC_NOTES, busy: false, err: null,
+      },
+    });
+  }
+  // 選ばれていて見積書に載せられる品番（一覧の並び順）
+  function quoteDocPickedParts(form) {
+    if (!form.brandPicked) return [];
+    return quoteDocCandidates(data.parts, form.brandId).filter((c) => c.ok && form.picked[c.part.id]).map((c) => c.part);
+  }
+  // 品番の選択を変える。担当を手で直していなければ、選んだ品番の担当が全部同じときだけ初期値に入れる
+  function setQuoteDocPicked(picked) {
+    const form = ui.quoteDocForm;
+    const patch = { picked: picked };
+    if (!form.tantoushaTouched) {
+      const names = quoteDocPickedParts(Object.assign({}, form, patch)).map((p) => (p.massQuote.tantousha || "").trim());
+      patch.tantousha = names.length && names.every((n) => n === names[0]) ? names[0] : "";
+    }
+    setQD(patch);
+  }
+  // 入力値から見積書を組み立てる（番号は空。プレビューと発行の両方で使う）
+  function quoteDocFormDoc(form) {
+    return {
+      id: form.docId, no: "", brandId: form.brandId,
+      toName: form.toName.trim(), honorific: form.honorific, tantousha: form.tantousha.trim(),
+      date: form.date, validUntil: form.validUntil,
+      tiers: QUOTE_DOC_TIERS.filter((k) => form.tiers[k]),
+      rows: quoteDocPickedParts(form).map(quoteDocRowOf),
+      notes: form.notes, issuer: Object.assign({}, QUOTE_DOC_ISSUER),
+      createdAt: today(), voided: false,
+    };
+  }
+  // 発行できない理由（発行できるなら null）
+  function quoteDocFormError(form) {
+    if (quoteDocPickedParts(form).length === 0) return "載せる品番を選んでください";
+    if (!QUOTE_DOC_TIERS.some((k) => form.tiers[k])) return "載せる段を選んでください";
+    if (!form.toName.trim()) return "宛名を入れてください";
+    if (!form.date || !form.validUntil) return "発行日と有効期限を入れてください";
+    if (form.validUntil < form.date) return "有効期限が発行日より前になっています";
+    return null;
+  }
+  // サーバーの見積書一覧を読み直す。データ全体が返っていないときは失敗にする（番号を 001 から振り直さないため）
+  async function loadServerQuoteDocs() {
+    const d = await gasLoad();
+    if (!d || !Array.isArray(d.parts)) throw new Error("quoteDocs: 読み込みに失敗しました");
+    return Array.isArray(d.quoteDocs) ? d.quoteDocs : [];
+  }
+  // 発行: サーバーを読み直して番号を決める → 保存する → 保存できてから印刷する（順序を変えない）
+  async function issueQuoteDoc() {
+    const form = ui.quoteDocForm;
+    if (!form || form.busy || quoteSendingRef.current || quoteDocFormError(form)) return;
+    const base = quoteDocFormDoc(form); // 送信中の印を立てる前に組み立てる（ここで例外が出ても押せないままにならない）
+    quoteSendingRef.current = true;
+    setQuoteSending(true); // 発行中はタブ復帰の再読み込みを止める
+    setQD({ busy: true, err: null }, base.id);
+    let serverDocs = [], doc = null, saved = null;
+    try {
+      let stage = "load";
+      try {
+        serverDocs = await loadServerQuoteDocs();
+        // 前回の失敗で同じ id が保存されていたら、その番号をそのまま使って上書きする（番号を飛ばさない・重ねない）。
+        // 発行日の年を変えていたら、その年で採番し直す
+        const mine = serverDocs.find((q) => q.id === base.id);
+        if (mine && mine.voided) {
+          // 別の PC で取り消し済み。上書きすると取り消しが戻ってしまうので発行しない
+          setQD({ busy: false, err: "この見積書はすでに取り消されています。戻って、新しい見積書を作ってください" }, base.id);
+          return;
+        }
+        const sameYear = !!mine && String(mine.no || "").slice(0, 4) === String(base.date).slice(0, 4);
+        const no = sameYear ? mine.no : nextQuoteDocNo(serverDocs.filter((q) => q.id !== base.id), base.date);
+        doc = Object.assign({}, base, { no: no });
+        stage = "save";
+        await gasUpsertItem("quoteDocs", doc);
+        saved = doc;
+      } catch (e) {
+        console.error(e);
+        // 保存の応答だけが失われることがあるので、少し待ってサーバーに同じ内容で載ったかを確かめる（読み直しの失敗なら確かめない）
+        if (stage === "save") {
+          try {
+            await sleep(1500);
+            const docs = await loadServerQuoteDocs();
+            const found = docs.find((q) => q.id === base.id);
+            if (found && quoteDocSameContent(found, doc)) { serverDocs = docs; saved = found; }
+          } catch (e2) { console.error(e2); }
+        }
+      }
+      if (!saved) { setQD({ busy: false, err: "保存できませんでした。電波を確かめて、もう一度押してください" }, base.id); return; }
+      setData((prev) => Object.assign({}, prev, { quoteDocs: serverDocs.filter((q) => q.id !== saved.id).concat([saved]) }));
+      // 保存中にロゴなどで別の画面へ移っていたら、そちらの操作を邪魔しない（見積書は保存済みで一覧に出る）
+      const cur = uiRef.current;
+      if (!(cur.screen === "quote_doc_new" && cur.quoteDocForm && cur.quoteDocForm.docId === base.id)) return;
+      set({ screen: "quote_doc_view", quoteDocId: saved.id, quoteDocForm: null, quoteDocVoidArm: false, quoteDocVoidErr: null });
+      printHtmlInFrame(QUOTE_DOC_FRAME, quoteDocHtml(saved, { print: true }));
+    } finally {
+      quoteSendingRef.current = false;
+      setQuoteSending(false);
+    }
+  }
+  // 取り消し。保存できてから画面を書き換える。応答だけ失われたときはサーバーで取り消し済みかを確かめる
+  async function voidQuoteDoc(doc) {
+    if (quoteSendingRef.current) return;
+    quoteSendingRef.current = true;
+    setQuoteSending(true);
+    set({ quoteDocVoidErr: null });
+    const next = Object.assign({}, doc, { voided: true });
+    let ok = false;
+    try {
+      try { await gasUpsertItem("quoteDocs", next); ok = true; }
+      catch (e) {
+        console.error(e);
+        try { await sleep(1500); const found = (await loadServerQuoteDocs()).find((q) => q.id === doc.id); ok = !!(found && found.voided); }
+        catch (e2) { console.error(e2); }
+      }
+      if (ok) {
+        setData((prev) => Object.assign({}, prev, { quoteDocs: (prev.quoteDocs || []).map((q) => (q.id === doc.id ? next : q)) }));
+        set({ quoteDocVoidArm: false });
+      } else {
+        // 同じ見積書を表示しているときだけエラーを出す（別の見積書へ移っていたら、そちらに出さない）
+        setUi((p) => p.quoteDocId === doc.id ? Object.assign({}, p, { quoteDocVoidArm: false, quoteDocVoidErr: "取り消せませんでした。電波を確かめて、もう一度押してください" }) : p);
+      }
+    } finally {
+      quoteSendingRef.current = false;
+      setQuoteSending(false);
+    }
+  }
+  function reprintQuoteDoc(doc) {
+    if (doc.voided) return;
+    printHtmlInFrame(QUOTE_DOC_FRAME, quoteDocHtml(doc, { print: true }));
   }
 
   function openSampleNew() {
@@ -2449,7 +2743,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
 
   // bottom: 画面下に固定ボタンがある画面では、重ならないように高さを指定する
   const SI = (p) => {
-    const busy = saving || qtySending; // まとめ送信中も保存中として扱う
+    const busy = saving || qtySending || quoteSending; // まとめ送信中・見積書の発行中も保存中として扱う
     return React.createElement("div", { style: { position: "fixed", bottom: (p && p.bottom) || 16, right: 16, zIndex: 100 } },
       busy && React.createElement("div", { style: st.saveBadge }, "保存中..."),
       // 未送信キューがあるときはボタン化: タップで再送（入力内容は端末に保持されているので消えない）
@@ -5123,6 +5417,7 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     return React.createElement(Shell, null,
       React.createElement(Header, { title: "✂️ サンプル管理", back: () => set({ screen: "home" }) }),
       React.createElement(Body, null,
+        React.createElement("button", { style: { display: "block", width: "100%", minHeight: 44, padding: "0 16px", borderRadius: 22, fontSize: 14, cursor: "pointer", border: "1px solid var(--line)", background: "#fff", color: "var(--ink)", marginBottom: 12 }, onClick: openQuoteDocs }, "見積書"),
         React.createElement("button", { style: st.dashedBtn, onClick: openSampleNew }, "＋ 新しいサンプルを登録する"),
         React.createElement("div", { style: st.grid2 },
           React.createElement(SBox, { label: "サンプル件数", value: samples.length + "件" }),
@@ -6965,6 +7260,146 @@ ${f.note ? "<div style='margin-bottom:4mm'><div style='font-size:9pt;color:#888;
     });
   }
 
+  // ── 見積書の画面（新規作成・発行済みの表示・一覧）──
+  // 紙面のプレビュー（印刷と同じ HTML を iframe で見せる）
+  const quotePreview = (doc) => React.createElement("iframe", { srcDoc: quoteDocHtml(doc), style: { width: "100%", height: 1130, border: "1px solid var(--line)", background: "#fff", marginBottom: 16 }, title: "見積書プレビュー" });
+  // 44px の丸ボタン（on は選択中の塗り）
+  const quotePill = (on) => ({ minHeight: 44, padding: "0 16px", borderRadius: 22, fontSize: 14, cursor: "pointer", border: "1px solid var(--line)", background: on ? "var(--iquta)" : "#fff", color: on ? "#fff" : "var(--ink)" });
+
+  if (ui.screen === "quote_doc_new" && ui.quoteDocForm) {
+    const form = ui.quoteDocForm;
+    const candidates = form.brandPicked ? quoteDocCandidates(data.parts, form.brandId) : [];
+    const error = quoteDocFormError(form);
+    const message = error || form.err;
+    const checkRow = { display: "flex", alignItems: "center", gap: 10, minHeight: 44, cursor: "pointer", fontSize: 14 };
+    const field = (label, child) => React.createElement("div", { style: { marginBottom: 14 } },
+      React.createElement(SectionLabel, null, label), child);
+    const textInput = (type, value, onChange, label) => React.createElement("input", { type: type, style: st.input, value: value, "aria-label": label, onChange: (e) => onChange(e.target.value) });
+
+    return React.createElement(Shell, null,
+      React.createElement(Header, { title: "新しい見積書", back: () => { if (!form.busy) openQuoteDocs(); } }),
+      React.createElement(Body, null,
+        field("客先", React.createElement("select", {
+          style: st.input, "aria-label": "客先",
+          value: !form.brandPicked ? "" : form.brandId === null ? "__none__" : form.brandId,
+          onChange: (e) => {
+            const v = e.target.value;
+            const brand = (data.brands || []).find((b) => b.id === v);
+            const patch = { brandPicked: v !== "", brandId: brand ? brand.id : null, toName: brand ? brand.name : "", picked: {} };
+            if (!form.tantoushaTouched) patch.tantousha = "";
+            setQD(patch);
+          },
+        },
+          React.createElement("option", { value: "" }, "選んでください"),
+          (data.brands || []).map((b) => React.createElement("option", { key: b.id, value: b.id }, b.name)),
+          React.createElement("option", { value: "__none__" }, "客先未設定")
+        )),
+        field("載せる品番", !form.brandPicked
+          ? React.createElement("div", { style: st.empty }, "客先を選ぶと品番が出ます")
+          : candidates.length === 0
+            ? React.createElement("div", { style: st.empty }, "この客先のサンプルがありません")
+            : React.createElement("div", null,
+              React.createElement("button", {
+                style: quotePill(false),
+                onClick: () => {
+                  const picked = {};
+                  candidates.forEach((c) => { if (c.ok) picked[c.part.id] = true; });
+                  setQuoteDocPicked(picked);
+                },
+              }, "すべて選ぶ"),
+              candidates.map((c) => {
+                const p100 = c.ok ? quoteDocRowOf(c.part).prices.s0 : null;
+                return React.createElement("label", { key: c.part.id, style: Object.assign({}, checkRow, { borderBottom: "1px solid var(--line-soft)", padding: "4px 0", opacity: c.ok ? 1 : 0.55, cursor: c.ok ? "pointer" : "default" }) },
+                  React.createElement("input", {
+                    type: "checkbox", disabled: !c.ok, checked: c.ok && !!form.picked[c.part.id], style: { width: 20, height: 20, flex: "none" },
+                    onChange: (e) => setQuoteDocPicked(Object.assign({}, form.picked, { [c.part.id]: e.target.checked })),
+                  }),
+                  React.createElement("div", { style: { minWidth: 0, overflowWrap: "anywhere" } },
+                    React.createElement("div", null,
+                      React.createElement("b", null, massPartNoOf(c.part)), "　" + (c.part.partName || ""),
+                      c.ok && ("　100枚以上 " + (p100 === null ? "別途お見積り" : p100.toLocaleString() + "円"))),
+                    !c.ok && React.createElement("div", { style: { fontSize: 12, color: "var(--soft)" } }, c.reason)
+                  )
+                );
+              })
+            )),
+        field("載せる段", React.createElement("div", { style: { display: "flex", flexWrap: "wrap", gap: 16 } },
+          quoteDocTierRows().map((t) => React.createElement("label", { key: t.key, style: checkRow },
+            React.createElement("input", { type: "checkbox", checked: !!form.tiers[t.key], style: { width: 20, height: 20 }, onChange: (e) => setQD({ tiers: Object.assign({}, form.tiers, { [t.key]: e.target.checked }) }) }),
+            t.label
+          ))
+        )),
+        field("宛名", textInput("text", form.toName, (v) => setQD({ toName: v }), "宛名")),
+        field("敬称", React.createElement("div", { style: { display: "flex", gap: 8 } },
+          ["御中", "様"].map((h) => React.createElement("button", { key: h, style: quotePill(form.honorific === h), "aria-pressed": form.honorific === h, onClick: () => setQD({ honorific: h }) }, h))
+        )),
+        field("担当（空欄可）", textInput("text", form.tantousha, (v) => setQD({ tantousha: v, tantoushaTouched: true }), "担当")),
+        field("発行日", textInput("date", form.date, (v) => setQD(form.validTouched ? { date: v } : { date: v, validUntil: addMonthsStr(v, QUOTE_DOC_VALID_MONTHS) }), "発行日")),
+        field("有効期限", textInput("date", form.validUntil, (v) => setQD({ validUntil: v, validTouched: true }), "有効期限")),
+        field("備考", React.createElement("textarea", { style: Object.assign({}, st.input, { resize: "vertical" }), rows: 5, value: form.notes, "aria-label": "備考", onChange: (e) => setQD({ notes: e.target.value }) })),
+        React.createElement(SectionLabel, null, "プレビュー"),
+        quotePreview(quoteDocFormDoc(form)),
+        message && React.createElement("div", { role: "alert", style: { fontSize: 13, color: "var(--aka)", marginBottom: 8 } }, message),
+        React.createElement("button", {
+          style: Object.assign({}, st.primaryBtn, error || form.busy ? { opacity: 0.4, cursor: "default" } : {}),
+          disabled: !!error || form.busy, onClick: issueQuoteDoc,
+        }, form.busy ? "保存しています…" : "発行して印刷する")
+      ),
+      React.createElement(SI)
+    );
+  }
+
+  if (ui.screen === "quote_docs" || ui.screen === "quote_doc_view" || ui.screen === "quote_doc_new") {
+    const doc = ui.screen === "quote_doc_view" ? (data.quoteDocs || []).find((q) => q.id === ui.quoteDocId) : null;
+
+    if (doc) {
+      return React.createElement(Shell, null,
+        React.createElement(Header, { title: "見積書 " + doc.no, back: openQuoteDocs }),
+        React.createElement(Body, null,
+          quotePreview(doc),
+          React.createElement("button", {
+            style: Object.assign({}, st.primaryBtn, doc.voided ? { opacity: 0.4, cursor: "default" } : {}),
+            disabled: !!doc.voided, onClick: () => reprintQuoteDoc(doc),
+          }, "もう一度印刷する"),
+          React.createElement("div", { style: { marginTop: 64, textAlign: "center" } },
+            ui.quoteDocVoidErr && React.createElement("div", { role: "alert", style: { fontSize: 13, color: "var(--aka)", marginBottom: 8 } }, ui.quoteDocVoidErr),
+            doc.voided
+              ? React.createElement("div", { style: { fontSize: 13, color: "var(--soft)" } }, "取り消し済み")
+              : React.createElement("button", {
+                style: Object.assign({}, st.ghostBtn, { minHeight: 44 }, ui.quoteDocVoidArm ? { color: "var(--aka)", borderColor: "var(--aka)", fontWeight: 700 } : {}),
+                disabled: saving || quoteSending,
+                onClick: () => { if (ui.quoteDocVoidArm) voidQuoteDoc(doc); else set({ quoteDocVoidArm: true }); },
+              }, ui.quoteDocVoidArm ? "本当に取り消す" : "この見積書を取り消す")
+          )
+        ),
+        React.createElement(SI)
+      );
+    }
+
+    // 一覧（表示する見積書が見つからないときもここに戻る）
+    const docs = (data.quoteDocs || []).slice().sort(compareQuoteDocNo);
+    return React.createElement(Shell, null,
+      React.createElement(Header, { title: "見積書", back: () => set({ screen: "sample_list" }) }),
+      React.createElement(Body, null,
+        React.createElement("button", { style: st.dashedBtn, onClick: openQuoteDocNew }, "新しい見積書を作る"),
+        docs.length === 0
+          ? React.createElement("div", { style: st.empty }, "発行した見積書はまだありません")
+          : docs.map((q) => React.createElement("button", {
+            key: q.id,
+            style: { display: "flex", alignItems: "center", gap: 10, width: "100%", minHeight: 44, padding: "10px 4px", background: "none", border: "none", borderBottom: "1px solid var(--line)", cursor: "pointer", textAlign: "left", fontSize: 14, color: "var(--ink)", opacity: q.voided ? 0.5 : 1 },
+            onClick: () => set({ screen: "quote_doc_view", quoteDocId: q.id, quoteDocVoidArm: false, quoteDocVoidErr: null }),
+          },
+            React.createElement("b", { style: { flex: "none" } }, q.no),
+            React.createElement("span", { style: { flex: "none" } }, String(q.date || "").split("-").map((v, i) => i ? +v : v).join("/")),
+            React.createElement("span", { style: { flex: 1, minWidth: 0, overflowWrap: "anywhere" } }, q.toName),
+            q.voided && React.createElement("span", { style: { flex: "none", fontSize: 11, border: "1px solid var(--ink)", borderRadius: 20, padding: "1px 8px", fontWeight: 700 } }, "取消"),
+            React.createElement("span", { style: { flex: "none" } }, (q.rows || []).length + "品番　›")
+          ))
+      ),
+      React.createElement(SI)
+    );
+  }
+
   return null;
 }
 
@@ -7922,7 +8357,7 @@ function KoteiEditor(props) {
 
   function openPrintWindow(imgMap, trimMap) {
     trimMap = trimMap || {};
-    const esc = function (s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); };
+    const esc = escHtml;
     const num = function (v) { const x = parseInt(v, 10); return isNaN(x) ? 0 : x; };
     let tbl = "";
     const hasQty = colors.some(function (c) { return c.name || (c.counts || []).some(function (v) { return v; }); });
@@ -8024,14 +8459,7 @@ function KoteiEditor(props) {
       (thread ? '<span class="m">糸番手 ' + esc(thread) + '</span>' : '') +
       '</div>' + '<div class="qtywrap">' + tbl + commentHtml + '</div></div>' + designHtml + '</div>' + bodyHtml + sumHtml +
       '<script>window.onload=function(){setTimeout(function(){window.focus();window.print();},250)}<\/script></body></html>';
-    let frame = document.getElementById("kotei-print-frame");
-    if (frame && frame.parentNode) frame.parentNode.removeChild(frame);
-    frame = document.createElement("iframe");
-    frame.id = "kotei-print-frame";
-    frame.setAttribute("style", "position:fixed;left:-9999px;top:0;width:1px;height:1px;border:0;");
-    document.body.appendChild(frame);
-    const d = frame.contentWindow.document;
-    d.open(); d.write(html); d.close();
+    printHtmlInFrame("kotei-print-frame", html);
   }
 
   useEffect(function () {
